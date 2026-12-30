@@ -1372,17 +1372,33 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "Archive".into());
         let zip_path = non_colliding_path(parent, &stem, ".zip");
-        let out = Command::new("ditto")
-            .args([
-                "-c",
-                "-k",
-                "--sequesterRsrc",
-                "--keepParent",
-                &sources[0],
-                &zip_path.to_string_lossy(),
-            ])
-            .output()
-            .map_err(|e| anyhow!("Failed to run ditto: {}", e))?;
+        let is_dir = std::fs::symlink_metadata(first)
+            .map(|m| !m.file_type().is_symlink() && m.is_dir())
+            .unwrap_or(false);
+        let out = if is_dir {
+            Command::new("ditto")
+                .args([
+                    "-c",
+                    "-k",
+                    "--sequesterRsrc",
+                    "--keepParent",
+                    &sources[0],
+                    &zip_path.to_string_lossy(),
+                ])
+                .output()
+                .map_err(|e| anyhow!("Failed to run ditto: {}", e))?
+        } else {
+            let name = first
+                .file_name()
+                .ok_or_else(|| anyhow!("Invalid item name: {}", sources[0]))?
+                .to_string_lossy()
+                .to_string();
+            Command::new("zip")
+                .current_dir(parent)
+                .args(["-y", &zip_path.to_string_lossy(), &name])
+                .output()
+                .map_err(|e| anyhow!("Failed to run zip: {}", e))?
+        };
         if !out.status.success() {
             return Err(anyhow!(
                 "Compression failed: {}",

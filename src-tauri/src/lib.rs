@@ -493,11 +493,12 @@ mod tests {
         let extracted_dir = finder::extract_archive(&zip_path).unwrap();
         let extracted_path = Path::new(&extracted_dir);
         assert!(extracted_path.is_dir());
-        let has_file = fs::read_dir(extracted_path)
-            .unwrap()
-            .flatten()
-            .any(|e| e.path().is_file());
-        assert!(has_file, "Extracted archive directory should contain a file");
+        let extracted_file = extracted_path.join("hello.txt");
+        assert!(
+            extracted_file.is_file(),
+            "Extracted archive should contain hello.txt"
+        );
+        assert_eq!(fs::read(&extracted_file).unwrap(), b"hello pier");
     }
 
     #[test]
