@@ -85,6 +85,9 @@ pub fn trigger_quick_look(ql_child: &Mutex<Option<(String, Child)>>, path: &str)
 
 pub fn reveal_in_finder(path: &str) -> Result<()> {
     let expanded = crate::scanner::expand_tilde(path);
+    if std::fs::symlink_metadata(&expanded).is_err() {
+        return Err(anyhow!("Path does not exist: {}", expanded));
+    }
     Command::new("open")
         .args(["-R", &expanded])
         .spawn()
@@ -94,6 +97,9 @@ pub fn reveal_in_finder(path: &str) -> Result<()> {
 
 pub fn open_with_default(path: &str) -> Result<()> {
     let expanded = crate::scanner::expand_tilde(path);
+    if std::fs::symlink_metadata(&expanded).is_err() {
+        return Err(anyhow!("Path does not exist: {}", expanded));
+    }
     Command::new("open")
         .arg(&expanded)
         .spawn()
@@ -103,6 +109,9 @@ pub fn open_with_default(path: &str) -> Result<()> {
 
 pub fn open_in_terminal(path: &str) -> Result<()> {
     let expanded = crate::scanner::expand_tilde(path);
+    if std::fs::symlink_metadata(&expanded).is_err() {
+        return Err(anyhow!("Path does not exist: {}", expanded));
+    }
     let expanded_path = Path::new(&expanded);
     let target = if expanded_path.is_dir() {
         expanded
@@ -112,6 +121,9 @@ pub fn open_in_terminal(path: &str) -> Result<()> {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or(expanded)
     };
+    if !Path::new(&target).exists() {
+        return Err(anyhow!("Folder does not exist: {}", target));
+    }
     Command::new("open")
         .args(["-a", "Terminal", &target])
         .spawn()
@@ -577,5 +589,11 @@ pub fn get_disk_volumes() -> Vec<VolumeInfo> {
             });
         }
     }
+    vols.sort_by(|a, b| {
+        b.is_system
+            .cmp(&a.is_system)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.mount_point.cmp(&b.mount_point))
+    });
     vols
 }

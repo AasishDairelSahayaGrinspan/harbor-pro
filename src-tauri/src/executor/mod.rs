@@ -86,25 +86,31 @@ pub fn is_finder_trash_collision_name(original_name: &str, candidate_name: &str)
     }
 }
 
-fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Option<PathBuf> {
+pub fn find_trashed_candidate_in_dir(
+    trash_dir: &Path,
+    original_path: &Path,
+    known_trash: Option<&str>,
+    skip_direct: bool,
+) -> Option<PathBuf> {
     if let Some(tp) = known_trash {
         let p = PathBuf::from(tp);
         if std::fs::symlink_metadata(&p).is_ok() {
             return Some(p);
         }
     }
-    let home = dirs::home_dir()?;
-    let trash_dir = home.join(".Trash");
     let fname = original_path.file_name()?.to_string_lossy().to_string();
     let direct = trash_dir.join(&fname);
-    if std::fs::symlink_metadata(&direct).is_ok() {
+    if !skip_direct && std::fs::symlink_metadata(&direct).is_ok() {
         return Some(direct);
     }
 
-    let entries = std::fs::read_dir(&trash_dir).ok()?;
+    let entries = std::fs::read_dir(trash_dir).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
+        if skip_direct && name == fname {
+            continue;
+        }
         if is_finder_trash_collision_name(&fname, &name) {
             if let Ok(m) = std::fs::symlink_metadata(entry.path()) {
                 if let Ok(mt) = m.modified() {
@@ -115,7 +121,41 @@ fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Op
             }
         }
     }
-    best.map(|(_, p)| p)
+    if best.is_some() {
+        best.map(|(_, p)| p)
+    } else if skip_direct && std::fs::symlink_metadata(&direct).is_ok() {
+        Some(direct)
+    } else {
+        None
+    }
+}
+
+fn find_trashed_candidate(
+    original_path: &Path,
+    known_trash: Option<&str>,
+    skip_direct: bool,
+) -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    let trash_dir = home.join(".Trash");
+    find_trashed_candidate_in_dir(&trash_dir, original_path, known_trash, skip_direct)
+}
+
+pub fn trash_direct_entry_exists(original_path: &Path) -> bool {
+    let Some(home) = dirs::home_dir() else {
+        return false;
+    };
+    let Some(fname) = original_path.file_name() else {
+        return false;
+    };
+    std::fs::symlink_metadata(home.join(".Trash").join(fname)).is_ok()
+}
+
+pub fn resolve_trashed_path_after_delete(
+    original_path: &Path,
+    direct_preexisted: bool,
+) -> Option<String> {
+    find_trashed_candidate(original_path, None, direct_preexisted)
+        .map(|p| p.to_string_lossy().to_string())
 }
 
 pub fn execute_cleanup(
@@ -193,22 +233,41 @@ pub fn execute_cleanup(
         match req.mode {
             DeletionMode::MoveToTrash => {
                 let trash_dir = dirs::home_dir().map(|h| h.join(".Trash"));
-                let direct_preexisted = trash_dir
+                let already_in_trash = trash_dir
                     .as_ref()
-                    .and_then(|td| path.file_name().map(|f| std::fs::symlink_metadata(td.join(f)).is_ok()))
+                    .map(|td| {
+                        let canon_td =
+                            std::fs::canonicalize(td).unwrap_or_else(|_| td.clone());
+                        path.starts_with(td) || path.starts_with(&canon_td)
+                    })
                     .unwrap_or(false);
+                if already_in_trash {
+                    failed += 1;
+                    let msg = "Item is already in Bin".to_string();
+                    outcomes.push(CleanupItemOutcome {
+                        path: item.path.clone(),
+                        success: false,
+                        reclaimed_bytes: 0,
+                        trash_path: None,
+                        error: Some(msg.clone()),
+                    });
+                    audit_items.push(AuditItemRecord {
+                        id: Uuid::new_v4().to_string(),
+                        batch_id: batch_id.clone(),
+                        original_path: item.path.clone(),
+                        trash_path: None,
+                        size_bytes: item.size_bytes,
+                        risk_tier: item.risk_tier,
+                        restored: false,
+                        error: Some(msg),
+                    });
+                    continue;
+                }
+                let direct_preexisted = trash_direct_entry_exists(path);
                 match trash::delete(path) {
                     Ok(()) => {
-                        let resolved_trash = if !direct_preexisted {
-                            trash_dir
-                                .as_ref()
-                                .and_then(|td| path.file_name().map(|f| td.join(f)))
-                                .filter(|p| std::fs::symlink_metadata(p).is_ok())
-                                .map(|p| p.to_string_lossy().to_string())
-                        } else {
-                            find_trashed_candidate(path, None)
-                                .map(|p| p.to_string_lossy().to_string())
-                        };
+                        let resolved_trash =
+                            resolve_trashed_path_after_delete(path, direct_preexisted);
                         succeeded += 1;
                         reclaimed = reclaimed.saturating_add(item.size_bytes);
                         outcomes.push(CleanupItemOutcome {
@@ -376,7 +435,7 @@ pub fn restore_from_trash(db: &Arc<Database>, batch_id: &str) -> Result<RestoreR
             failed_count += 1;
             continue;
         }
-        let Some(trash_path) = find_trashed_candidate(orig, item.trash_path.as_deref()) else {
+        let Some(trash_path) = find_trashed_candidate(orig, item.trash_path.as_deref(), false) else {
             errors.push(format!("Item not found in ~/.Trash: {}", item.original_path));
             failed_count += 1;
             continue;
@@ -486,19 +545,25 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
     let mut batch_ids = Vec::new();
 
     for raw in trash_paths {
-        let tp = Path::new(raw);
+        let expanded = crate::scanner::expand_tilde(raw);
+        let tp = Path::new(&expanded);
         let has_parent_dir = tp
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir));
-        let in_trash =
-            !has_parent_dir && (tp.starts_with(&trash_dir) || tp.starts_with(&canon_trash));
+        let is_trash_root = tp == trash_dir || tp == canon_trash;
+        let in_trash = !has_parent_dir
+            && !is_trash_root
+            && (tp.starts_with(&trash_dir) || tp.starts_with(&canon_trash));
         if !in_trash || std::fs::symlink_metadata(tp).is_err() {
             errors.push(format!("Item not found in Bin: {}", raw));
             failed_count += 1;
             continue;
         }
 
-        if let Some((batch_id, item_id, original_path)) = db.find_audit_original_for_trash(raw) {
+        if let Some((batch_id, item_id, original_path)) = db
+            .find_audit_original_for_trash(&expanded)
+            .or_else(|| db.find_audit_original_for_trash(raw))
+        {
             let orig = Path::new(&original_path);
             if orig.exists() || std::fs::symlink_metadata(orig).is_ok() {
                 errors.push(format!("Destination already exists: {}", original_path));

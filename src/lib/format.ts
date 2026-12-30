@@ -11,7 +11,7 @@ export function formatBytes(bytes: number, decimals = 1): string {
 }
 
 export function formatSignedBytes(bytes: number): string {
-  if (bytes === 0) return "0 B";
+  if (!Number.isFinite(bytes) || bytes === 0) return "0 B";
   return `${bytes > 0 ? "+" : ""}${formatBytes(bytes)}`;
 }
 
@@ -20,11 +20,13 @@ export function formatCount(count: number): string {
 }
 
 export function formatDurationMs(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0 ms";
   if (ms < 1000) return `${Math.round(ms)} ms`;
   const sec = ms / 1000;
   if (sec < 60) return `${sec.toFixed(1)} s`;
-  const mins = Math.floor(sec / 60);
-  const rem = Math.round(sec % 60);
+  const totalSec = Math.round(sec);
+  const mins = Math.floor(totalSec / 60);
+  const rem = totalSec % 60;
   return `${mins}m ${rem}s`;
 }
 
@@ -58,12 +60,13 @@ export function formatFinderDate(timestampMs: number): string {
   });
 
   const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const endOfToday = startOfToday + 86_400_000;
   const startOfYesterday = startOfToday - 86_400_000;
 
-  if (timestampMs >= startOfToday) {
+  if (timestampMs >= startOfToday && timestampMs < endOfToday) {
     return `Today at ${timeStr}`;
   }
-  if (timestampMs >= startOfYesterday) {
+  if (timestampMs >= startOfYesterday && timestampMs < startOfToday) {
     return `Yesterday at ${timeStr}`;
   }
   const dateStr = d.toLocaleDateString("en-US", {
@@ -170,10 +173,10 @@ export function isInstalledAppPath(path: string, homeDir: string): boolean {
   if (lower.startsWith("/system/") || lower.startsWith("/library/apple/")) return false;
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
   const parent = parentDir(trimmed);
-  if (parent === "/Applications") return true;
+  if (parent === "/Applications" || parent.startsWith("/Applications/")) return true;
   if (homeDir && homeDir !== "~") {
     const userApps = `${homeDir.replace(/\/+$/, "")}/Applications`;
-    return parent === userApps;
+    return parent === userApps || parent.startsWith(`${userApps}/`);
   }
-  return parent === "~/Applications";
+  return parent === "~/Applications" || parent.startsWith("~/Applications/");
 }

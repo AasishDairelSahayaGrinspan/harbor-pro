@@ -32,7 +32,8 @@ import {
   CommandPaletteItem,
   CommandPaletteSection,
 } from "@/components/base/command-palette/command-palette";
-import { baseName } from "@/lib/format";
+import { toast } from "@/components/base/toast/toast";
+import { displayFinderPathTitle } from "@/lib/format";
 import { harborApi } from "@/lib/tauri";
 import { useHarborStore } from "@/store/useHarborStore";
 import type { VolumeInfo } from "@shared/types";
@@ -80,7 +81,7 @@ export function AppCommandPalette({
               description={rp}
               onAction={() => navigateFinder(rp)}
             >
-              {baseName(rp)}
+              {displayFinderPathTitle(rp, homeDir)}
             </CommandPaletteItem>
           ))}
         </CommandPaletteSection>
@@ -304,7 +305,9 @@ export function AppCommandPalette({
           id="open-terminal"
           icon={RiTerminalBoxLine}
           description={homeDir}
-          onAction={() => void harborApi.openInTerminal(homeDir)}
+          onAction={() =>
+            void harborApi.openInTerminal(homeDir).catch((err) => toast.error(String(err)))
+          }
         >
           Open Home in Terminal
         </CommandPaletteItem>

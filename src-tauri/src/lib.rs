@@ -1766,4 +1766,47 @@ mod tests {
         let msg = res.unwrap_err().to_string();
         assert!(msg.contains("Protected"), "Unexpected error: {}", msg);
     }
+
+    #[test]
+    fn executor_find_trashed_candidate_skips_preexisting_direct_entry() {
+        let trash_dir = TempDir::new().unwrap();
+        let direct = trash_dir.path().join("report.txt");
+        let collision = trash_dir.path().join("report 2.txt");
+        fs::write(&direct, b"old").unwrap();
+        fs::write(&collision, b"new").unwrap();
+        let orig = Path::new("/tmp/report.txt");
+
+        let keep_direct =
+            executor::find_trashed_candidate_in_dir(trash_dir.path(), orig, None, false);
+        assert_eq!(keep_direct, Some(direct));
+
+        let skip_direct =
+            executor::find_trashed_candidate_in_dir(trash_dir.path(), orig, None, true);
+        assert_eq!(skip_direct, Some(collision));
+    }
+
+    #[test]
+    fn executor_put_back_rejects_trash_root_itself() {
+        let database = Arc::new(db::Database::open_in_memory().unwrap());
+        let trash_root = dirs::home_dir()
+            .map(|h| h.join(".Trash"))
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/.Trash"));
+        let res = executor::put_back_trash_items(
+            &database,
+            &[trash_root.to_string_lossy().to_string()],
+        )
+        .unwrap();
+        assert_eq!(res.restored_count, 0);
+        assert_eq!(res.failed_count, 1);
+    }
+
+    #[test]
+    fn macos_open_helpers_reject_missing_paths() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("does-not-exist.txt");
+        let missing_str = missing.to_string_lossy();
+        assert!(macos::reveal_in_finder(&missing_str).is_err());
+        assert!(macos::open_with_default(&missing_str).is_err());
+        assert!(macos::open_in_terminal(&missing_str).is_err());
+    }
 }

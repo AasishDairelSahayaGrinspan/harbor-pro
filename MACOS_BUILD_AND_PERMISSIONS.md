@@ -49,7 +49,7 @@ harbor-pro/
 │   │   ├── models.rs                # Serde camelCase structs matching shared/types.ts
 │   │   ├── scanner/mod.rs           # Parallel jwalk scanner, (dev,ino) hardlink dedup, aggregating phase, folder_sizes
 │   │   ├── thumbs/mod.rs            # blake3-cached .app icon (.icns -> PNG), atomic sips & qlmanage thumbnails + PNG check
-│   │   ├── lib.rs                   # App builder + 60 unit tests
+│   │   ├── lib.rs                   # App builder + 63 unit tests
 │   │   └── main.rs                  # Binary entrypoint
 │   ├── Cargo.toml                   # Package "pier", notify watcher, thin-LTO release profile
 │   └── tauri.conf.json              # productName "Pier", identifier "com.pier.app"
@@ -67,7 +67,7 @@ pnpm install --frozen-lockfile
 # Type-check & build frontend bundle
 pnpm run build
 
-# Run Rust backend unit tests (60 tests)
+# Run Rust backend unit tests (63 tests)
 cargo test --manifest-path src-tauri/Cargo.toml
 
 # Launch desktop app in dev mode

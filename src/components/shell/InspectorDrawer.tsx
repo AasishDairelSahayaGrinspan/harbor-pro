@@ -326,7 +326,9 @@ export function InspectorDrawer({
                     navigateFinder(entry.path);
                     setEntry(null);
                   } else {
-                    void harborApi.openWithDefault(entry.path);
+                    void harborApi
+                      .openWithDefault(entry.path)
+                      .catch((err) => toast.error(String(err)));
                   }
                 }}
               >
@@ -336,7 +338,11 @@ export function InspectorDrawer({
                 variant="secondary"
                 size="small"
                 leadingIcon={RiEyeLine}
-                onClick={() => void harborApi.triggerQuickLook(entry.path)}
+                onClick={() =>
+                  void harborApi
+                    .triggerQuickLook(entry.path)
+                    .catch((err) => toast.error(String(err)))
+                }
               >
                 Quick Look
               </Button>
@@ -344,7 +350,11 @@ export function InspectorDrawer({
                 variant="secondary"
                 size="small"
                 leadingIcon={RiFolderOpenLine}
-                onClick={() => void harborApi.revealInFinder(entry.path)}
+                onClick={() =>
+                  void harborApi
+                    .revealInFinder(entry.path)
+                    .catch((err) => toast.error(String(err)))
+                }
               >
                 Reveal
               </Button>
@@ -360,7 +370,11 @@ export function InspectorDrawer({
                 variant="secondary"
                 size="small"
                 leadingIcon={RiTerminalBoxLine}
-                onClick={() => void harborApi.openInTerminal(entry.path)}
+                onClick={() =>
+                  void harborApi
+                    .openInTerminal(entry.path)
+                    .catch((err) => toast.error(String(err)))
+                }
               >
                 Terminal
               </Button>

@@ -371,31 +371,6 @@ fn is_permission_error_text(msg: &str) -> bool {
         || lower.contains("errno 1")
 }
 
-fn resolve_trash_path(original_path: &Path) -> Option<String> {
-    let home = dirs::home_dir()?;
-    let trash_dir = home.join(".Trash");
-    let fname = original_path.file_name()?.to_string_lossy().to_string();
-    let direct = trash_dir.join(&fname);
-    if std::fs::symlink_metadata(&direct).is_ok() {
-        return Some(direct.to_string_lossy().to_string());
-    }
-    let entries = std::fs::read_dir(&trash_dir).ok()?;
-    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if crate::executor::is_finder_trash_collision_name(&fname, &name) {
-            if let Ok(m) = std::fs::symlink_metadata(entry.path()) {
-                if let Ok(mt) = m.modified() {
-                    if best.as_ref().map(|(bt, _)| mt > *bt).unwrap_or(true) {
-                        best = Some((mt, entry.path()));
-                    }
-                }
-            }
-        }
-    }
-    best.map(|(_, p)| p.to_string_lossy().to_string())
-}
-
 pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInstallResult> {
     let src = Path::new(&req.app_source_path);
     if !is_app_bundle_dir(src) {
@@ -457,6 +432,7 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
             ));
         }
         let old_size = dir_size_bytes(&dest_path);
+        let direct_preexisted = crate::executor::trash_direct_entry_exists(&dest_path);
         match trash::delete(&dest_path) {
             Ok(()) => {
                 replaced_previous = true;
@@ -464,7 +440,10 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
                     id: Uuid::new_v4().to_string(),
                     batch_id: batch_id.clone(),
                     original_path: dest_str.clone(),
-                    trash_path: resolve_trash_path(&dest_path),
+                    trash_path: crate::executor::resolve_trashed_path_after_delete(
+                        &dest_path,
+                        direct_preexisted,
+                    ),
                     size_bytes: old_size,
                     risk_tier: RiskTier::Review,
                     restored: false,
@@ -565,6 +544,7 @@ end run"#;
         let ip = Path::new(installer_path);
         if ip.exists() && is_protected_path(ip).is_none() {
             let size = dir_size_bytes(ip);
+            let direct_preexisted = crate::executor::trash_direct_entry_exists(ip);
             match trash::delete(ip) {
                 Ok(()) => {
                     trashed_installer = true;
@@ -572,7 +552,10 @@ end run"#;
                         id: Uuid::new_v4().to_string(),
                         batch_id: batch_id.clone(),
                         original_path: installer_path.clone(),
-                        trash_path: resolve_trash_path(ip),
+                        trash_path: crate::executor::resolve_trashed_path_after_delete(
+                            ip,
+                            direct_preexisted,
+                        ),
                         size_bytes: size,
                         risk_tier: RiskTier::Review,
                         restored: false,
@@ -751,7 +734,12 @@ fn find_app_leftovers_from_index(
         });
     }
 
-    items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+    items.sort_by(|a, b| {
+        b.size_bytes
+            .cmp(&a.size_bytes)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
+    });
     items
 }
 
@@ -880,13 +868,36 @@ end run"#;
     let mut failed_count = 0usize;
     let mut reclaimed_bytes = 0u64;
 
-    let mut targets = Vec::with_capacity(1 + validated_leftovers.len());
-    targets.push(app_path.to_path_buf());
-    targets.extend(validated_leftovers);
+    let app_size = dir_size_bytes(app_path);
+    let app_str = app_path.to_string_lossy().to_string();
+    let app_direct_preexisted = crate::executor::trash_direct_entry_exists(app_path);
+    if let Err(err) = trash::delete(app_path) {
+        return Err(anyhow!(
+            "Couldn't move {} to Bin ({}). No Library data was removed.",
+            req.app_name,
+            err
+        ));
+    }
+    removed_count += 1;
+    reclaimed_bytes = reclaimed_bytes.saturating_add(app_size);
+    audit_items.push(AuditItemRecord {
+        id: Uuid::new_v4().to_string(),
+        batch_id: batch_id.clone(),
+        original_path: app_str,
+        trash_path: crate::executor::resolve_trashed_path_after_delete(
+            app_path,
+            app_direct_preexisted,
+        ),
+        size_bytes: app_size,
+        risk_tier: RiskTier::Review,
+        restored: false,
+        error: None,
+    });
 
-    for target in targets {
+    for target in validated_leftovers {
         let size = dir_size_bytes(&target);
         let t_str = target.to_string_lossy().to_string();
+        let direct_preexisted = crate::executor::trash_direct_entry_exists(&target);
         match trash::delete(&target) {
             Ok(()) => {
                 removed_count += 1;
@@ -895,7 +906,10 @@ end run"#;
                     id: Uuid::new_v4().to_string(),
                     batch_id: batch_id.clone(),
                     original_path: t_str,
-                    trash_path: resolve_trash_path(&target),
+                    trash_path: crate::executor::resolve_trashed_path_after_delete(
+                        &target,
+                        direct_preexisted,
+                    ),
                     size_bytes: size,
                     risk_tier: RiskTier::Review,
                     restored: false,

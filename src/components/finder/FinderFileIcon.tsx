@@ -54,7 +54,7 @@ function docBadgeMeta(ext: string): {
   if (e === "pdf") {
     return { label: "PDF", barClass: "bg-status-rose-background", textClass: "text-status-rose-text" };
   }
-  if (["png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "svg"].includes(e)) {
+  if (["png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "svg", "tiff", "tif", "bmp", "raw", "dng"].includes(e)) {
     return { label: e.toUpperCase().slice(0, 4), barClass: "bg-status-cyan-background", textClass: "text-status-cyan-text" };
   }
   if (["mp4", "mov", "mkv", "avi", "webm", "m4v"].includes(e)) {
@@ -63,16 +63,16 @@ function docBadgeMeta(ext: string): {
   if (["mp3", "wav", "flac", "m4a", "aac"].includes(e)) {
     return { label: "AUD", barClass: "bg-status-orange-background", textClass: "text-status-orange-text" };
   }
-  if (["dmg", "pkg", "iso", "xip"].includes(e)) {
-    return { label: e.toUpperCase(), barClass: "bg-status-yellow-background", textClass: "text-status-yellow-text" };
+  if (["dmg", "pkg", "mpkg", "iso", "xip", "cdr"].includes(e)) {
+    return { label: e.toUpperCase().slice(0, 4), barClass: "bg-status-yellow-background", textClass: "text-status-yellow-text" };
   }
   if (["zip", "tar", "gz", "tgz", "bz2", "7z", "rar", "xz"].includes(e)) {
     return { label: "ZIP", barClass: "bg-background-tertiary-default", textClass: "text-text-secondary" };
   }
-  if (["ts", "tsx", "js", "jsx", "rs", "py", "go", "swift", "json", "toml", "yaml", "yml", "css", "html", "sh"].includes(e)) {
+  if (["ts", "tsx", "js", "jsx", "rs", "py", "go", "swift", "rb", "java", "kt", "vue", "svelte", "json", "toml", "yaml", "yml", "xml", "sql", "css", "html", "sh", "zsh"].includes(e)) {
     return { label: e.toUpperCase().slice(0, 4), barClass: "bg-status-blue-background", textClass: "text-status-blue-text" };
   }
-  if (["md", "txt", "rtf", "doc", "docx", "pages"].includes(e)) {
+  if (["md", "markdown", "txt", "rtf", "csv", "doc", "docx", "xls", "xlsx", "pages", "key"].includes(e)) {
     return { label: e.toUpperCase().slice(0, 4), barClass: "bg-status-lime-background", textClass: "text-status-lime-text" };
   }
   return {

@@ -163,8 +163,17 @@ export function AppUninstallModal({
               void harborApi
                 .restoreFromTrash(res.batchId)
                 .then(async (rr) => {
-                  if (rr.restoredCount > 0) {
+                  if (rr.restoredCount > 0 && rr.errors.length === 0) {
                     toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
+                    const h = await harborApi.getAuditHistory();
+                    setScanState({ auditHistory: h, lastTrashBatchId: null });
+                    bumpFinderRefresh();
+                    onRestored?.();
+                  } else if (rr.restoredCount > 0) {
+                    toast.info(
+                      `Restored ${rr.restoredCount} item(s), ${rr.errors.length} failed`,
+                      { description: rr.errors[0] },
+                    );
                     const h = await harborApi.getAuditHistory();
                     setScanState({ auditHistory: h, lastTrashBatchId: null });
                     bumpFinderRefresh();

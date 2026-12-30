@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "motion/react";
 import {
   RiApps2Line,
@@ -58,23 +58,28 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState<AppSort>("total");
   const [filterMode, setFilterMode] = useState<AppFilter>("all");
+  const loadSeqRef = useRef(0);
   const fade = useScrollFade();
 
   const loadApps = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
     if (!isTauriRuntime()) {
       setApps([]);
+      setLoading(false);
       return;
     }
     setLoading(true);
     try {
       const list = await harborApi.listInstalledApps();
+      if (seq !== loadSeqRef.current) return;
       setApps(list);
     } catch (err) {
+      if (seq !== loadSeqRef.current) return;
       toast.error("Couldn't list installed apps", {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, []);
 
@@ -105,11 +110,12 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
     });
     const sorted = [...list];
     sorted.sort((a, b) => {
-      if (sortBy === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      if (sortBy === "app") return b.appSizeBytes - a.appSizeBytes;
-      if (sortBy === "leftovers") return b.leftoversBytes - a.leftoversBytes;
-      if (sortBy === "modified") return b.modifiedMs - a.modifiedMs;
-      return b.totalSizeBytes - a.totalSizeBytes;
+      const byName = () => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      if (sortBy === "name") return byName();
+      if (sortBy === "app") return b.appSizeBytes - a.appSizeBytes || byName();
+      if (sortBy === "leftovers") return b.leftoversBytes - a.leftoversBytes || byName();
+      if (sortBy === "modified") return b.modifiedMs - a.modifiedMs || byName();
+      return b.totalSizeBytes - a.totalSizeBytes || byName();
     });
     return sorted;
   }, [apps, filterMode, query, sortBy]);
@@ -308,7 +314,11 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                         leadingIcon={RiExternalLinkLine}
                         aria-label={`Open ${app.name}`}
                         title="Open app"
-                        onClick={() => void harborApi.openWithDefault(app.path)}
+                        onClick={() =>
+                          void harborApi
+                            .openWithDefault(app.path)
+                            .catch((err) => toast.error(String(err)))
+                        }
                       />
                       <Button
                         size="xs"
@@ -317,7 +327,11 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                         leadingIcon={RiFolderOpenLine}
                         aria-label={`Reveal ${app.name}`}
                         title="Reveal in macOS Finder"
-                        onClick={() => void harborApi.revealInFinder(app.path)}
+                        onClick={() =>
+                          void harborApi
+                            .revealInFinder(app.path)
+                            .catch((err) => toast.error(String(err)))
+                        }
                       />
                       <Button
                         size="xs"
