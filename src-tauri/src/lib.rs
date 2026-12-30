@@ -1596,6 +1596,7 @@ mod tests {
             &models::RenameRule::Regex {
                 pattern: r"^alpha\.txt$".into(),
                 replacement: "   ".into(),
+                case_insensitive: false,
             },
         );
         assert!(!ws_preview.valid);
@@ -1606,6 +1607,7 @@ mod tests {
             &models::RenameRule::Regex {
                 pattern: "alpha".into(),
                 replacement: "beta".into(),
+                case_insensitive: false,
             },
         );
         assert!(!collision_preview.valid);
