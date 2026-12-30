@@ -1106,7 +1106,7 @@ pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
         if target == p {
             continue;
         }
-        if target.exists() {
+        if target.exists() || std::fs::symlink_metadata(&target).is_ok() {
             return Err(anyhow!("Destination already exists: {}", target.display()));
         }
         match std::fs::rename(p, &target) {
@@ -1144,7 +1144,7 @@ pub fn create_entry(parent_dir: &str, name: &str, is_dir: bool) -> Result<String
     if let Some(reason) = is_protected_path(&target) {
         return Err(anyhow!("Protected path blocked: {}", reason));
     }
-    if target.exists() {
+    if target.exists() || std::fs::symlink_metadata(&target).is_ok() {
         return Err(anyhow!("Already exists: {}", target.display()));
     }
     if is_dir {
@@ -1414,11 +1414,14 @@ fn non_colliding_path(parent: &Path, stem: &str, ext: &str) -> PathBuf {
 }
 
 pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
-    let dest_root = Path::new(target_dir);
+    let dest_root = PathBuf::from(expand_tilde(target_dir));
+    if let Some(reason) = is_protected_path(&dest_root) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
     if !dest_root.exists() || !dest_root.is_dir() {
         return Err(anyhow!("Destination folder does not exist: {}", target_dir));
     }
-    let dest_canon = std::fs::canonicalize(dest_root).unwrap_or_else(|_| dest_root.to_path_buf());
+    let dest_canon = std::fs::canonicalize(&dest_root).unwrap_or_else(|_| dest_root.clone());
     let mut created = Vec::new();
 
     for raw in sources {
@@ -1455,7 +1458,7 @@ pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
                 .unwrap_or_default()
         };
 
-        let candidate = non_colliding_path(dest_root, &stem, &ext);
+        let candidate = non_colliding_path(&dest_root, &stem, &ext);
         if is_symlink {
             let link_target = std::fs::read_link(src)?;
             std::os::unix::fs::symlink(link_target, &candidate)?;
@@ -1530,25 +1533,73 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         return Ok(zip_path.to_string_lossy().to_string());
     }
 
-    let zip_path = non_colliding_path(parent, "Archive", ".zip");
-    let mut args = vec![
-        "-r".to_string(),
-        "-y".to_string(),
-        zip_path.to_string_lossy().to_string(),
-    ];
-    for raw in sources {
-        let name = Path::new(raw)
-            .file_name()
-            .ok_or_else(|| anyhow!("Invalid item name: {}", raw))?
-            .to_string_lossy()
-            .to_string();
-        args.push(name);
-    }
-    let out = Command::new("zip")
-        .current_dir(parent)
-        .args(&args)
-        .output()
-        .map_err(|e| anyhow!("Failed to run zip: {}", e))?;
+    let same_parent = sources.iter().all(|s| Path::new(s).parent() == Some(parent));
+    let (zip_path, out) = if same_parent {
+        let zp = non_colliding_path(parent, "Archive", ".zip");
+        let mut args = vec![
+            "-r".to_string(),
+            "-y".to_string(),
+            zp.to_string_lossy().to_string(),
+        ];
+        for raw in sources {
+            let name = Path::new(raw)
+                .file_name()
+                .ok_or_else(|| anyhow!("Invalid item name: {}", raw))?
+                .to_string_lossy()
+                .to_string();
+            args.push(name);
+        }
+        let res = Command::new("zip")
+            .current_dir(parent)
+            .args(&args)
+            .output()
+            .map_err(|e| anyhow!("Failed to run zip: {}", e))?;
+        (zp, res)
+    } else {
+        let mut anc = parent.to_path_buf();
+        while !sources.iter().all(|s| Path::new(s).starts_with(&anc)) {
+            let Some(next) = anc.parent() else {
+                break;
+            };
+            anc = next.to_path_buf();
+        }
+        if anc != Path::new("/") && sources.iter().all(|s| Path::new(s).starts_with(&anc)) {
+            let zp = non_colliding_path(&anc, "Archive", ".zip");
+            let mut args = vec![
+                "-r".to_string(),
+                "-y".to_string(),
+                zp.to_string_lossy().to_string(),
+            ];
+            for raw in sources {
+                let rel = Path::new(raw)
+                    .strip_prefix(&anc)
+                    .map_err(|_| anyhow!("Invalid source path: {}", raw))?;
+                args.push(rel.to_string_lossy().to_string());
+            }
+            let res = Command::new("zip")
+                .current_dir(&anc)
+                .args(&args)
+                .output()
+                .map_err(|e| anyhow!("Failed to run zip: {}", e))?;
+            (zp, res)
+        } else {
+            let zp = non_colliding_path(parent, "Archive", ".zip");
+            let mut args = vec![
+                "-j".to_string(),
+                "-r".to_string(),
+                "-y".to_string(),
+                zp.to_string_lossy().to_string(),
+            ];
+            for raw in sources {
+                args.push(raw.clone());
+            }
+            let res = Command::new("zip")
+                .args(&args)
+                .output()
+                .map_err(|e| anyhow!("Failed to run zip: {}", e))?;
+            (zp, res)
+        }
+    };
     if !out.status.success() {
         return Err(anyhow!(
             "Compression failed: {}",
@@ -1556,6 +1607,25 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         ));
     }
     Ok(zip_path.to_string_lossy().to_string())
+}
+
+pub fn compute_file_hash(path: &str) -> Result<String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p)?;
+    if !meta.is_file() {
+        return Err(anyhow!("Can only hash regular files"));
+    }
+    let mut f = std::fs::File::open(p)?;
+    let mut hasher = blake3::Hasher::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().to_hex().to_string())
 }
 
 pub fn extract_archive(archive_path: &str) -> Result<String> {

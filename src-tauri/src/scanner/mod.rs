@@ -342,11 +342,13 @@ pub fn scan_directory_sync(
         });
     });
 
+    let mut was_cancelled = false;
     for (idx, entry_res) in walker.into_iter().enumerate() {
         if let Some(ref ctrl) = control {
             if idx % 256 == 0 {
                 ctrl.wait_if_paused();
                 if ctrl.is_cancelled() {
+                    was_cancelled = true;
                     break;
                 }
             }
@@ -472,33 +474,35 @@ pub fn scan_directory_sync(
         }
     }
 
-    // Bottom-up iterative aggregation
-    let mut order = Vec::with_capacity(nodes.len());
-    let mut stack = vec![0usize];
-    while let Some(id) = stack.pop() {
-        order.push(id);
-        for &child in &nodes[id].children {
-            if nodes[child].is_dir {
-                stack.push(child);
+    // Bottom-up iterative aggregation (skip when cancelled)
+    if !was_cancelled {
+        let mut order = Vec::with_capacity(nodes.len());
+        let mut stack = vec![0usize];
+        while let Some(id) = stack.pop() {
+            order.push(id);
+            for &child in &nodes[id].children {
+                if nodes[child].is_dir {
+                    stack.push(child);
+                }
             }
         }
-    }
-    for &id in order.iter().rev() {
-        let mut lsum = 0u64;
-        let mut asum = 0u64;
-        let mut fsum = 0u64;
-        let mut dsum = 0u64;
-        for &child_id in &nodes[id].children {
-            let c = &nodes[child_id];
-            lsum = lsum.saturating_add(c.logical_size);
-            asum = asum.saturating_add(c.allocated_size);
-            fsum = fsum.saturating_add(c.file_count);
-            dsum = dsum.saturating_add(c.dir_count + if c.is_dir { 1 } else { 0 });
+        for &id in order.iter().rev() {
+            let mut lsum = 0u64;
+            let mut asum = 0u64;
+            let mut fsum = 0u64;
+            let mut dsum = 0u64;
+            for &child_id in &nodes[id].children {
+                let c = &nodes[child_id];
+                lsum = lsum.saturating_add(c.logical_size);
+                asum = asum.saturating_add(c.allocated_size);
+                fsum = fsum.saturating_add(c.file_count);
+                dsum = dsum.saturating_add(c.dir_count + if c.is_dir { 1 } else { 0 });
+            }
+            nodes[id].logical_size = lsum;
+            nodes[id].allocated_size = asum;
+            nodes[id].file_count = fsum;
+            nodes[id].dir_count = dsum;
         }
-        nodes[id].logical_size = lsum;
-        nodes[id].allocated_size = asum;
-        nodes[id].file_count = fsum;
-        nodes[id].dir_count = dsum;
     }
 
     Ok(ScanIndex {
@@ -595,10 +599,6 @@ pub fn start_scan_job(
 
         match result {
             Ok(index) => {
-                // Keep memory bounded: evict older scans if 2 or more are already cached
-                if scans.len() >= 2 {
-                    scans.clear();
-                }
                 let complete = ScanCompleteEvent {
                     job_id: jid_work.clone(),
                     root_path: index.root_path.clone(),
@@ -613,22 +613,33 @@ pub fn start_scan_job(
                     cancelled,
                     error: None,
                 };
-                let idx_arc = Arc::new(index);
-                scans.insert(jid_work, idx_arc.clone());
-                let _ = app.emit("scan:complete", complete);
-
                 if !cancelled {
+                    // Keep memory bounded: evict older scans if 2 or more are already cached
+                    if scans.len() >= 2 {
+                        scans.clear();
+                    }
+                    let idx_arc = Arc::new(index);
+                    scans.insert(jid_work, idx_arc.clone());
+                    let _ = app.emit("scan:complete", complete);
+
                     let db_bg = db;
                     std::thread::spawn(move || {
-                        let entries: Vec<(String, u64, u64)> = idx_arc
+                        let mut entries: Vec<(String, u64, u64)> = idx_arc
                             .nodes
                             .iter()
-                            .filter(|n| n.is_dir)
-                            .take(50_000)
+                            .filter(|n| n.is_dir && (n.allocated_size > 0 || n.logical_size > 0))
                             .map(|n| (n.path.clone(), n.logical_size, n.allocated_size))
                             .collect();
+                        if entries.len() > 50_000 {
+                            entries.select_nth_unstable_by(50_000, |a, b| {
+                                b.2.max(b.1).cmp(&a.2.max(a.1))
+                            });
+                            entries.truncate(50_000);
+                        }
                         let _ = db_bg.save_folder_sizes(&entries);
                     });
+                } else {
+                    let _ = app.emit("scan:complete", complete);
                 }
             }
             Err(err) => {

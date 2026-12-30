@@ -482,9 +482,21 @@ pub fn unmount_volume(mount_point: &str, force: bool) -> Result<String> {
 pub fn get_disk_volumes() -> Vec<VolumeInfo> {
     let mut vols = Vec::new();
     let root = Path::new("/");
+    let vol_entries: Vec<std::path::PathBuf> = std::fs::read_dir("/Volumes")
+        .map(|rd| rd.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default();
+
+    let root_name = vol_entries
+        .iter()
+        .find(|p| std::fs::canonicalize(p).ok().as_deref() == Some(root))
+        .and_then(|p| p.file_name())
+        .map(|n| n.to_string_lossy().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Macintosh HD".into());
+
     if let Some((total, avail)) = statvfs_bytes(root) {
         vols.push(VolumeInfo {
-            name: "Macintosh HD".into(),
+            name: root_name,
             mount_point: "/".into(),
             fs_type: "APFS".into(),
             total_bytes: total,
@@ -504,47 +516,44 @@ pub fn get_disk_volumes() -> Vec<VolumeInfo> {
         }
     }
 
-    if let Ok(entries) = std::fs::read_dir("/Volumes") {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            if !p.is_dir() {
+    for p in vol_entries {
+        if !p.is_dir() {
+            continue;
+        }
+        if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            if name.starts_with('.') {
                 continue;
             }
-            if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
-                if name.starts_with('.') {
-                    continue;
-                }
+        }
+        if let Ok(canon) = std::fs::canonicalize(&p) {
+            if canon == root {
+                continue;
             }
-            if let Ok(canon) = std::fs::canonicalize(&p) {
-                if canon == Path::new("/") {
-                    continue;
-                }
-            }
-            if let Some((total, avail)) = statvfs_bytes(&p) {
-                let name = p
-                    .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| p.to_string_lossy().to_string());
-                let mount_str = p.to_string_lossy().trim_end_matches('/').to_string();
-                let image_dev = image_map.get(&mount_str).cloned();
-                let is_disk_image = image_dev.is_some();
-                vols.push(VolumeInfo {
-                    name,
-                    mount_point: p.to_string_lossy().to_string(),
-                    fs_type: if is_disk_image {
-                        "Disk Image".into()
-                    } else {
-                        "External".into()
-                    },
-                    total_bytes: total,
-                    available_bytes: avail,
-                    used_bytes: total.saturating_sub(avail),
-                    is_removable: true,
-                    is_system: false,
-                    is_disk_image,
-                    device_identifier: image_dev.flatten(),
-                });
-            }
+        }
+        if let Some((total, avail)) = statvfs_bytes(&p) {
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| p.to_string_lossy().to_string());
+            let mount_str = p.to_string_lossy().trim_end_matches('/').to_string();
+            let image_dev = image_map.get(&mount_str).cloned();
+            let is_disk_image = image_dev.is_some();
+            vols.push(VolumeInfo {
+                name,
+                mount_point: p.to_string_lossy().to_string(),
+                fs_type: if is_disk_image {
+                    "Disk Image".into()
+                } else {
+                    "External".into()
+                },
+                total_bytes: total,
+                available_bytes: avail,
+                used_bytes: total.saturating_sub(avail),
+                is_removable: true,
+                is_system: false,
+                is_disk_image,
+                device_identifier: image_dev.flatten(),
+            });
         }
     }
     vols

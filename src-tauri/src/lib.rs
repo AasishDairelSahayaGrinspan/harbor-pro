@@ -68,6 +68,7 @@ pub fn run() {
             commands::open_pkg_installer,
             commands::inspect_app_uninstall,
             commands::uninstall_app,
+            commands::compute_file_hash,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Pier");
@@ -741,5 +742,151 @@ mod tests {
         assert!(res.cancelled);
         assert_eq!(res.total_groups, 0);
         assert!(res.groups.is_empty());
+    }
+
+    #[test]
+    fn compute_file_hash_matches_blake3_digest() {
+        let dir = TempDir::new().unwrap();
+        let f = dir.path().join("sample.bin");
+        let data = b"Pier BLAKE3 checksum test payload!";
+        fs::write(&f, data).unwrap();
+
+        let expected = blake3::hash(data).to_hex().to_string();
+        let actual = finder::compute_file_hash(&f.to_string_lossy()).unwrap();
+        assert_eq!(actual, expected);
+        assert!(finder::compute_file_hash(&dir.path().to_string_lossy()).is_err());
+    }
+
+    #[test]
+    fn compress_items_handles_multi_folder_sources() {
+        let dir = TempDir::new().unwrap();
+        let dir_a = dir.path().join("dir_a");
+        let dir_b = dir.path().join("dir_b");
+        fs::create_dir_all(&dir_a).unwrap();
+        fs::create_dir_all(&dir_b).unwrap();
+        let a = dir_a.join("alpha.txt");
+        let b = dir_b.join("beta.txt");
+        fs::write(&a, b"alpha data").unwrap();
+        fs::write(&b, b"beta data").unwrap();
+
+        let zip_path = finder::compress_items(&[
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+        ])
+        .unwrap();
+        assert!(Path::new(&zip_path).exists());
+
+        let extracted = finder::extract_archive(&zip_path).unwrap();
+        let ext_path = Path::new(&extracted);
+        assert_eq!(fs::read(ext_path.join("dir_a/alpha.txt")).unwrap(), b"alpha data");
+        assert_eq!(fs::read(ext_path.join("dir_b/beta.txt")).unwrap(), b"beta data");
+    }
+
+    #[test]
+    fn move_and_create_reject_dangling_symlink_collision() {
+        let dir = TempDir::new().unwrap();
+        let src_file = dir.path().join("moved.txt");
+        fs::write(&src_file, b"payload").unwrap();
+
+        let dest_dir = dir.path().join("dest");
+        fs::create_dir(&dest_dir).unwrap();
+        let dangling = dest_dir.join("moved.txt");
+        std::os::unix::fs::symlink(dir.path().join("does_not_exist"), &dangling).unwrap();
+        assert!(!dangling.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let mv = finder::move_items(
+            &[src_file.to_string_lossy().to_string()],
+            &dest_dir.to_string_lossy(),
+        );
+        assert!(mv.is_err());
+        assert!(src_file.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let cr = finder::create_entry(&dest_dir.to_string_lossy(), "moved.txt", false);
+        assert!(cr.is_err());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+    }
+
+    #[test]
+    fn copy_items_blocks_copying_folder_into_itself() {
+        let dir = TempDir::new().unwrap();
+        let parent = dir.path().join("parent");
+        let child = parent.join("child");
+        let sibling = dir.path().join("sibling");
+        fs::create_dir_all(&child).unwrap();
+        fs::create_dir_all(&sibling).unwrap();
+        fs::write(child.join("note.txt"), b"hi").unwrap();
+
+        let self_copy = finder::copy_items(
+            &[parent.to_string_lossy().to_string()],
+            &child.to_string_lossy(),
+        );
+        assert!(self_copy.is_err());
+
+        let ok1 = finder::copy_items(
+            &[child.to_string_lossy().to_string()],
+            &sibling.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(ok1.len(), 1);
+        assert!(sibling.join("child/note.txt").exists());
+
+        let ok2 = finder::copy_items(
+            &[child.to_string_lossy().to_string()],
+            &sibling.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(ok2.len(), 1);
+        assert_ne!(ok1[0], ok2[0]);
+        assert!(Path::new(&ok2[0]).join("note.txt").exists());
+    }
+
+    #[test]
+    fn scanner_cancellation_stops_cleanly() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("one.bin"), vec![1u8; 512]).unwrap();
+        fs::write(dir.path().join("two.bin"), vec![2u8; 512]).unwrap();
+
+        let ctrl = Arc::new(scanner::ScanControl::new());
+        ctrl.cancel();
+        let idx = scanner::scan_directory_sync(
+            "cancelled-scan".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            Some(ctrl.clone()),
+            None,
+        )
+        .unwrap();
+        assert!(ctrl.is_cancelled());
+        assert_eq!(idx.id, "cancelled-scan");
+    }
+
+    #[test]
+    fn install_app_rejects_invalid_destination() {
+        let dir = TempDir::new().unwrap();
+        let contents = dir.path().join("Demo.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>",
+        )
+        .unwrap();
+        let bad_dest = dir.path().join("RandomFolder");
+        fs::create_dir_all(&bad_dest).unwrap();
+
+        let database = Arc::new(db::Database::open_in_memory().unwrap());
+        let res = apps::install_app(
+            &database,
+            models::AppInstallRequest {
+                app_source_path: dir.path().join("Demo.app").to_string_lossy().to_string(),
+                destination_dir: bad_dest.to_string_lossy().to_string(),
+                replace_existing: false,
+                eject_mount_point: None,
+                trash_installer_path: None,
+            },
+        );
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("/Applications"), "Unexpected error: {}", msg);
     }
 }

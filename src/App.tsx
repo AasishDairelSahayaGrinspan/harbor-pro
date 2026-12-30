@@ -250,7 +250,28 @@ export default function App() {
     void harborApi
       .runCleanupClassifier(activeScanId, customCleanupRules)
       .then((report) => {
-        if (!cancelled) setScanState({ cleanupReport: report });
+        if (cancelled) return;
+        const validIds = new Set<string>();
+        const autoSafeIds: string[] = [];
+        for (const g of report.groups) {
+          if (g.riskTier === "protected") continue;
+          for (const it of g.items) {
+            validIds.add(it.id);
+            if (g.id === "custom-rules-safe" && it.autoSelected) {
+              autoSafeIds.push(it.id);
+            }
+          }
+        }
+        const prevStaged = useHarborStore.getState().stagedItemIds;
+        const nextStaged = new Set<string>();
+        for (const id of prevStaged) {
+          if (validIds.has(id)) nextStaged.add(id);
+        }
+        for (const id of autoSafeIds) {
+          nextStaged.add(id);
+        }
+        setStagedItemIds(nextStaged);
+        setScanState({ cleanupReport: report });
       })
       .catch(() => {});
     return () => {
@@ -283,7 +304,11 @@ export default function App() {
       const un1 = await harborApi.onScanProgress((ev) => {
         setScanState({
           scanProgress: ev,
-          isScanning: ev.phase === "walking" || ev.phase === "aggregating",
+          isScanning:
+            ev.phase === "walking" ||
+            ev.phase === "aggregating" ||
+            ev.phase === "paused",
+          isScanPaused: ev.phase === "paused",
         });
       });
       const un2 = await harborApi.onScanComplete(async (ev) => {
@@ -1024,12 +1049,21 @@ export default function App() {
                     <SmartCleanWorkspace
                       onRefreshAfterCleanup={() => {
                         bumpFinderRefresh();
+                        void refreshVolumes();
                         void refreshTrashInfo();
                         if (activeScanId) void hydrateFromScan(activeScanId);
                       }}
                     />
                   )}
-                  {workspace === "duplicates" && <DuplicatesWorkspace />}
+                  {workspace === "duplicates" && (
+                    <DuplicatesWorkspace
+                      onRefreshAfterTrash={() => {
+                        bumpFinderRefresh();
+                        void refreshVolumes();
+                        void refreshTrashInfo();
+                      }}
+                    />
+                  )}
                 </Suspense>
               </div>
             </motion.div>
@@ -1042,9 +1076,15 @@ export default function App() {
           setWorkspace("disk-map");
           void handleStartScan(t);
         }}
+        onEjectVolume={(vol) => void handleEjectVolume(vol)}
       />
       <Suspense fallback={null}>
-        <InspectorDrawer />
+        <InspectorDrawer
+          onTriggerScan={(t) => {
+            setWorkspace("disk-map");
+            void handleStartScan(t);
+          }}
+        />
         <PermanentDeleteModal
           onExecuted={() => {
             bumpFinderRefresh();
@@ -1068,6 +1108,12 @@ export default function App() {
           }}
         />
         <AppUninstallModal
+          onRestored={() => {
+            bumpFinderRefresh();
+            setAppsRefreshNonce((n) => n + 1);
+            void refreshVolumes();
+            void refreshTrashInfo();
+          }}
           onCompleted={(batchId) => {
             bumpFinderRefresh();
             setAppsRefreshNonce((n) => n + 1);

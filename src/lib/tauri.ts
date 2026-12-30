@@ -342,6 +342,13 @@ export const harborApi = {
     return invoke<AppUninstallResult>("uninstall_app", { request });
   },
 
+  async computeFileHash(path: string): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("Hashing files requires the Pier desktop app.");
+    }
+    return invoke<string>("compute_file_hash", { path });
+  },
+
   async onFsChanged(cb: (ev: FsChangeEvent) => void): Promise<UnlistenFn> {
     if (!isTauriRuntime()) return () => {};
     return listen<FsChangeEvent>("finder:fs-changed", (e) => cb(e.payload));

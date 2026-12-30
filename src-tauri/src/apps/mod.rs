@@ -391,7 +391,8 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
 
     let home = dirs::home_dir();
     let user_apps_dir = home.as_ref().map(|h| h.join("Applications"));
-    let dest_dir_raw = Path::new(&req.destination_dir);
+    let expanded_dest = crate::scanner::expand_tilde(&req.destination_dir);
+    let dest_dir_raw = Path::new(&expanded_dest);
     let dest_dir = if dest_dir_raw == Path::new("/Applications") {
         PathBuf::from("/Applications")
     } else if user_apps_dir
@@ -494,7 +495,8 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
   set dstApp to item 2 of argv
   set shouldReplace to item 3 of argv
   if shouldReplace is "1" then
-    do shell script "rm -rf " & quoted form of dstApp & " && ditto " & quoted form of srcApp & " " & quoted form of dstApp with administrator privileges
+    set stageApp to dstApp & ".pier-staging"
+    do shell script "rm -rf " & quoted form of stageApp & " && ditto " & quoted form of srcApp & " " & quoted form of stageApp & " && rm -rf " & quoted form of dstApp & " && mv " & quoted form of stageApp & " " & quoted form of dstApp with administrator privileges
   else
     do shell script "ditto " & quoted form of srcApp & " " & quoted form of dstApp with administrator privileges
   end if

@@ -12,6 +12,7 @@ import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { ProgressBar } from "@/components/base/progress/progress";
+import { SearchField } from "@/components/base/search-field/search-field";
 import { Select, SelectItem } from "@/components/base/select/select";
 import {
   SegmentedControl,
@@ -32,7 +33,11 @@ const MIN_SIZE_OPTIONS = [
   { id: "100", label: "Min 100 MB" },
 ];
 
-export function DuplicatesWorkspace() {
+export function DuplicatesWorkspace({
+  onRefreshAfterTrash,
+}: {
+  onRefreshAfterTrash?: () => void;
+} = {}) {
   const activeScanId = useHarborStore((s) => s.activeScanId);
   const dupResult = useHarborStore((s) => s.dupResult);
   const dupProgress = useHarborStore((s) => s.dupProgress);
@@ -44,13 +49,23 @@ export function DuplicatesWorkspace() {
 
   const [minSizeMb, setMinSizeMb] = useState("1");
   const [strategy, setStrategy] = useState<SmartSelectionStrategy>("KeepNewest");
+  const [filterQuery, setFilterQuery] = useState("");
   const fade = useScrollFade();
 
-  const groups: DuplicateGroup[] = dupResult?.groups ?? [];
+  const allGroups: DuplicateGroup[] = dupResult?.groups ?? [];
+  const groups = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    if (!q) return allGroups;
+    return allGroups.filter((g) =>
+      g.files.some(
+        (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
+      ),
+    );
+  }, [allGroups, filterQuery]);
 
   const selectedFiles = useMemo(() => {
     const list: Array<{ id: string; path: string; sizeBytes: number }> = [];
-    for (const g of groups) {
+    for (const g of allGroups) {
       for (const f of g.files) {
         if (f.selected && !f.isProtected) {
           list.push({ id: f.id, path: f.path, sizeBytes: f.allocatedSize });
@@ -58,7 +73,7 @@ export function DuplicatesWorkspace() {
       }
     }
     return list;
-  }, [groups]);
+  }, [allGroups]);
 
   const selectedBytes = selectedFiles.reduce((s, f) => s + f.sizeBytes, 0);
 
@@ -143,6 +158,7 @@ export function DuplicatesWorkspace() {
 
   const handleTrashSelected = async () => {
     if (selectedFiles.length === 0) return;
+    const previousResult = dupResult;
     try {
       const res = await harborApi.executeCleanup({
         items: selectedFiles.map((f) => ({
@@ -157,6 +173,7 @@ export function DuplicatesWorkspace() {
       const history = await harborApi.getAuditHistory();
       setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
       bumpFinderRefresh();
+      onRefreshAfterTrash?.();
 
       if (dupResult) {
         const trashedSet = new Set(selectedFiles.map((f) => f.path));
@@ -192,8 +209,13 @@ export function DuplicatesWorkspace() {
                 if (rr.restoredCount > 0) {
                   toast.success(`Restored ${rr.restoredCount} duplicate(s) from Bin`);
                   const h = await harborApi.getAuditHistory();
-                  setScanState({ auditHistory: h, lastTrashBatchId: null });
+                  setScanState({
+                    auditHistory: h,
+                    lastTrashBatchId: null,
+                    ...(previousResult ? { dupResult: previousResult } : {}),
+                  });
                   bumpFinderRefresh();
+                  onRefreshAfterTrash?.();
                 } else if (rr.errors.length > 0) {
                   toast.error("Couldn't restore duplicates", { description: rr.errors[0] });
                 }
@@ -220,7 +242,18 @@ export function DuplicatesWorkspace() {
               Exact content-verified copies via 3-stage BLAKE3 hashing. At least one copy always stays kept.
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {allGroups.length > 0 && (
+              <div className="w-48">
+                <SearchField
+                  aria-label="Filter duplicate files"
+                  size="small"
+                  value={filterQuery}
+                  onChange={setFilterQuery}
+                  placeholder="Filter matches…"
+                />
+              </div>
+            )}
             <Select
               aria-label="Minimum file size"
               size="sm"
@@ -259,7 +292,7 @@ export function DuplicatesWorkspace() {
           </div>
         </div>
 
-        {groups.length > 0 && (
+        {allGroups.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl
               selectedKeys={new Set([strategy])}

@@ -2,11 +2,19 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   RiAddLine,
+  RiArchiveLine,
+  RiCheckLine,
   RiCloseLine,
+  RiDeleteBinLine,
+  RiDiscLine,
+  RiDownload2Line,
+  RiExternalLinkLine,
   RiEyeLine,
   RiFileCopyLine,
+  RiFingerprintLine,
   RiFolderOpenLine,
   RiLockLine,
+  RiPieChart2Line,
   RiPriceTag3Line,
   RiShieldCheckLine,
   RiTerminalBoxLine,
@@ -20,6 +28,7 @@ import {
 import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { Input } from "@/components/base/input/input";
+import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
 import { FinderFileIcon } from "@/components/finder/FinderFileIcon";
 import { useHarborStore } from "@/store/useHarborStore";
@@ -28,26 +37,44 @@ import {
   FINDER_TAG_COLORS,
   formatBytes,
   formatFinderDate,
+  isAppBundleEntry,
+  isDiskImageExt,
+  isInstalledAppPath,
+  isPkgExt,
   tagColorDotClass,
 } from "@/lib/format";
 import { FAST_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
 import type { FilePreviewPayload, FinderTag, PathSizeResult } from "@shared/types";
 
-export function InspectorDrawer() {
+export function InspectorDrawer({
+  onTriggerScan,
+}: {
+  onTriggerScan?: (targetPath: string) => void;
+} = {}) {
   const entry = useHarborStore((s) => s.inspectorEntry);
   const setEntry = useHarborStore((s) => s.setInspectorEntry);
+  const homeDir = useHarborStore((s) => s.homeDir);
+  const navigateFinder = useHarborStore((s) => s.navigateFinder);
+  const openAppInstall = useHarborStore((s) => s.openAppInstall);
+  const openAppUninstall = useHarborStore((s) => s.openAppUninstall);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
 
   const [tags, setTags] = useState<FinderTag[]>([]);
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
   const [measuredSize, setMeasuredSize] = useState<PathSizeResult | null>(null);
   const [measuring, setMeasuring] = useState(false);
+  const [blake3Hash, setBlake3Hash] = useState<string | null>(null);
+  const [hashing, setHashing] = useState(false);
+  const [hashCopied, setHashCopied] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState(4);
   const [savingTag, setSavingTag] = useState(false);
 
   useEffect(() => {
+    setBlake3Hash(null);
+    setHashing(false);
+    setHashCopied(false);
     if (!entry) {
       setTags([]);
       setPreview(null);
@@ -101,6 +128,30 @@ export function InspectorDrawer() {
     };
   }, [entry]);
 
+  const handleComputeHash = async () => {
+    if (!entry || hashing) return;
+    setHashing(true);
+    setHashCopied(false);
+    try {
+      const digest = await harborApi.computeFileHash(entry.path);
+      setBlake3Hash(digest);
+    } catch (err) {
+      toast.error("Couldn't compute checksum", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setHashing(false);
+    }
+  };
+
+  const handleCopyHash = async () => {
+    if (!blake3Hash) return;
+    await navigator.clipboard?.writeText(blake3Hash).catch(() => {});
+    setHashCopied(true);
+    toast.success("BLAKE3 checksum copied");
+    window.setTimeout(() => setHashCopied(false), 1800);
+  };
+
   const handleCopyPath = async () => {
     if (!entry) return;
     await navigator.clipboard?.writeText(entry.path).catch(() => {});
@@ -138,6 +189,14 @@ export function InspectorDrawer() {
       toast.error("Couldn't remove tag", { description: String(err) });
     }
   };
+
+  const isApp = entry ? isAppBundleEntry(entry) : false;
+  const isUserInstalledApp = Boolean(entry && isApp && isInstalledAppPath(entry.path, homeDir));
+  const isInstallableApp = Boolean(
+    entry && isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/"),
+  );
+  const isDiskImage = Boolean(entry && !entry.isDir && isDiskImageExt(entry.extension));
+  const isPkg = Boolean(entry && !entry.isDir && isPkgExt(entry.extension));
 
   return (
     <Drawer
@@ -217,6 +276,21 @@ export function InspectorDrawer() {
 
             <div className="grid grid-cols-2 gap-2">
               <Button
+                variant="primary"
+                size="small"
+                leadingIcon={RiExternalLinkLine}
+                onClick={() => {
+                  if (entry.isDir && !isApp) {
+                    navigateFinder(entry.path);
+                    setEntry(null);
+                  } else {
+                    void harborApi.openWithDefault(entry.path);
+                  }
+                }}
+              >
+                {isApp ? "Open App" : entry.isDir ? "Open Folder" : "Open"}
+              </Button>
+              <Button
                 variant="secondary"
                 size="small"
                 leadingIcon={RiEyeLine}
@@ -248,6 +322,103 @@ export function InspectorDrawer() {
               >
                 Terminal
               </Button>
+              {entry.isDir && onTriggerScan && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiPieChart2Line}
+                  onClick={() => {
+                    onTriggerScan(entry.path);
+                    setEntry(null);
+                  }}
+                >
+                  Scan Disk Map
+                </Button>
+              )}
+              {isApp && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiArchiveLine}
+                  onClick={() => {
+                    navigateFinder(entry.path);
+                    setEntry(null);
+                  }}
+                >
+                  Package Contents
+                </Button>
+              )}
+              {isInstallableApp && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiDownload2Line}
+                  onClick={() => {
+                    openAppInstall(entry.path);
+                    setEntry(null);
+                  }}
+                >
+                  Install App…
+                </Button>
+              )}
+              {isUserInstalledApp && (
+                <Button
+                  variant="danger"
+                  size="small"
+                  leadingIcon={RiDeleteBinLine}
+                  onClick={() => {
+                    openAppUninstall(entry.path);
+                    setEntry(null);
+                  }}
+                >
+                  Uninstall…
+                </Button>
+              )}
+              {isDiskImage && (
+                <>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiDiscLine}
+                    onClick={() =>
+                      void harborApi
+                        .mountDiskImage(entry.path)
+                        .then((res) => {
+                          toast.success(`Mounted ${entry.name}`);
+                          navigateFinder(res.primaryMountPoint);
+                          setEntry(null);
+                        })
+                        .catch((err) => toast.error(String(err)))
+                    }
+                  >
+                    Mount Image
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="small"
+                    leadingIcon={RiDownload2Line}
+                    onClick={() => {
+                      openAppInstall(entry.path);
+                      setEntry(null);
+                    }}
+                  >
+                    Install…
+                  </Button>
+                </>
+              )}
+              {isPkg && (
+                <Button
+                  variant="secondary"
+                  size="small"
+                  leadingIcon={RiDownload2Line}
+                  onClick={() => {
+                    openAppInstall(entry.path);
+                    setEntry(null);
+                  }}
+                >
+                  Open Installer…
+                </Button>
+              )}
             </div>
 
             {/* Metadata card */}
@@ -319,6 +490,51 @@ export function InspectorDrawer() {
                 </div>
               </div>
             </div>
+
+            {/* On-demand BLAKE3 Checksum for regular files */}
+            {!entry.isDir && !entry.isSymlink && (
+              <div className="space-y-2.5 rounded-xl border border-separator-border p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-body-2-semibold text-text-primary">
+                    <RiFingerprintLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                    Checksum (BLAKE3)
+                  </div>
+                  {blake3Hash ? (
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      leadingIcon={hashCopied ? RiCheckLine : RiFileCopyLine}
+                      onClick={() => void handleCopyHash()}
+                    >
+                      {hashCopied ? "Copied" : "Copy"}
+                    </Button>
+                  ) : (
+                    <Button
+                      size="xs"
+                      variant="secondary"
+                      disabled={hashing}
+                      onClick={() => void handleComputeHash()}
+                    >
+                      {hashing ? (
+                        <span className="inline-flex items-center gap-1.5">
+                          <Spinner size="xs" /> Hashing…
+                        </span>
+                      ) : (
+                        "Compute BLAKE3"
+                      )}
+                    </Button>
+                  )}
+                </div>
+                {blake3Hash && (
+                  <div
+                    dir="ltr"
+                    className="break-all rounded-lg border border-separator-border bg-background-secondary-default px-2.5 py-2 font-mono text-[11px] leading-4 text-text-primary select-all"
+                  >
+                    {blake3Hash}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Download source */}
             {entry.whereFroms.length > 0 && (

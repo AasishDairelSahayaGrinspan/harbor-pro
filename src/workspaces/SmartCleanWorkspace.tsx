@@ -16,6 +16,7 @@ import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Input } from "@/components/base/input/input";
+import { SearchField } from "@/components/base/search-field/search-field";
 import { Select, SelectItem } from "@/components/base/select/select";
 import {
   SegmentedControl,
@@ -30,6 +31,19 @@ import { AnimatedBytes, ERROR_SHAKE_X, FAST_TRANSITION, MAC_EASE } from "@/lib/m
 import type { CleanupItem } from "@shared/types";
 
 type CleanTab = "safe" | "review" | "protected" | "rules" | "history";
+
+const RULE_PRESETS: Array<{
+  name: string;
+  pattern: string;
+  riskTier: "safe" | "review";
+  minAgeDays?: number | null;
+  minSizeBytes?: number | null;
+  label: string;
+}> = [
+  { name: "Turborepo cache", pattern: "**/.turbo", riskTier: "safe", label: "Turborepo (.turbo)" },
+  { name: "Pytest cache", pattern: "**/.pytest_cache", riskTier: "safe", label: "Pytest (.pytest_cache)" },
+  { name: "Large logs (>50 MB)", pattern: "**/*.log", riskTier: "review", minSizeBytes: 50 * 1_048_576, label: "Large logs (>50 MB)" },
+];
 
 export function SmartCleanWorkspace({
   onRefreshAfterCleanup,
@@ -51,12 +65,14 @@ export function SmartCleanWorkspace({
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
 
   const [tab, setTab] = useState<CleanTab>("safe");
+  const [filterQuery, setFilterQuery] = useState("");
   const [executing, setExecuting] = useState(false);
   const [shakenId, setShakenId] = useState<string | null>(null);
   const [ruleName, setRuleName] = useState("");
   const [rulePattern, setRulePattern] = useState("");
   const [ruleTier, setRuleTier] = useState<"safe" | "review">("review");
   const [ruleMinAge, setRuleMinAge] = useState("");
+  const [ruleMinSizeMb, setRuleMinSizeMb] = useState("");
   const fade = useScrollFade();
 
   const allItems = useMemo<CleanupItem[]>(() => {
@@ -76,13 +92,38 @@ export function SmartCleanWorkspace({
     0,
   );
 
-  const safeGroups = (report?.groups ?? []).filter((g) => g.riskTier === "safe");
-  const reviewGroups = (report?.groups ?? []).filter((g) => g.riskTier === "review");
-  const protectedGroups = (report?.groups ?? []).filter((g) => g.riskTier === "protected");
+  const filterGroups = useMemo(() => {
+    const q = filterQuery.trim().toLowerCase();
+    return (tier: "safe" | "review" | "protected") => {
+      const base = (report?.groups ?? []).filter((g) => g.riskTier === tier);
+      if (!q) return base;
+      return base
+        .map((g) => {
+          const items = g.items.filter(
+            (it) =>
+              it.name.toLowerCase().includes(q) ||
+              it.path.toLowerCase().includes(q) ||
+              it.reason.toLowerCase().includes(q),
+          );
+          if (items.length === 0) return null;
+          return {
+            ...g,
+            items,
+            itemCount: items.length,
+            totalBytes: items.reduce((s, it) => s + Math.max(it.allocatedSize, it.logicalSize), 0),
+          };
+        })
+        .filter((g): g is NonNullable<typeof g> => g !== null);
+    };
+  }, [filterQuery, report?.groups]);
+
+  const safeGroups = filterGroups("safe");
+  const reviewGroups = filterGroups("review");
+  const protectedGroups = filterGroups("protected");
 
   const handleSelectAllSafe = () => {
     const next = new Set(stagedIds);
-    for (const g of safeGroups) {
+    for (const g of (report?.groups ?? []).filter((gr) => gr.riskTier === "safe")) {
       for (const it of g.items) next.add(it.id);
     }
     setStagedIds(next);
@@ -110,6 +151,7 @@ export function SmartCleanWorkspace({
       return;
     }
     const parsedAge = ruleMinAge.trim() ? Number.parseInt(ruleMinAge, 10) : null;
+    const parsedMb = ruleMinSizeMb.trim() ? Number.parseFloat(ruleMinSizeMb) : null;
     addCustomRule({
       id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name,
@@ -117,12 +159,34 @@ export function SmartCleanWorkspace({
       riskTier: ruleTier,
       minAgeDays:
         parsedAge !== null && Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : null,
+      minSizeBytes:
+        parsedMb !== null && Number.isFinite(parsedMb) && parsedMb > 0
+          ? Math.round(parsedMb * 1_048_576)
+          : null,
       enabled: true,
     });
     setRuleName("");
     setRulePattern("");
     setRuleMinAge("");
+    setRuleMinSizeMb("");
     toast.success(`Added rule "${name}"`);
+  };
+
+  const handleAddPreset = (preset: (typeof RULE_PRESETS)[number]) => {
+    if (customRules.some((r) => r.pattern === preset.pattern)) {
+      toast.info(`Rule for ${preset.pattern} already exists`);
+      return;
+    }
+    addCustomRule({
+      id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: preset.name,
+      pattern: preset.pattern,
+      riskTier: preset.riskTier,
+      minAgeDays: preset.minAgeDays ?? null,
+      minSizeBytes: preset.minSizeBytes ?? null,
+      enabled: true,
+    });
+    toast.success(`Added preset "${preset.name}"`);
   };
 
   const handleMoveToTrash = async () => {
@@ -361,16 +425,29 @@ export function SmartCleanWorkspace({
               Safe junk is pre-selected. Review items need your approval. Protected macOS paths are always locked.
             </p>
           </div>
-          {report && report.safeCount > 0 && (
-            <Button
-              variant="secondary"
-              size="small"
-              leadingIcon={RiShieldCheckLine}
-              onClick={handleSelectAllSafe}
-            >
-              Select all safe ({formatBytes(report.safeBytes)})
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-2">
+            {(tab === "safe" || tab === "review" || tab === "protected") && (
+              <div className="w-48">
+                <SearchField
+                  aria-label="Filter cleanup items"
+                  size="small"
+                  value={filterQuery}
+                  onChange={setFilterQuery}
+                  placeholder="Filter items…"
+                />
+              </div>
+            )}
+            {report && report.safeCount > 0 && (
+              <Button
+                variant="secondary"
+                size="small"
+                leadingIcon={RiShieldCheckLine}
+                onClick={handleSelectAllSafe}
+              >
+                Select all safe ({formatBytes(report.safeBytes)})
+              </Button>
+            )}
+          </div>
         </div>
 
         <SegmentedControl
@@ -427,8 +504,22 @@ export function SmartCleanWorkspace({
                       <p className="text-caption-1-regular text-text-secondary">
                         Match additional caches or build artifacts using glob patterns (for example, `**/.turbo` or `**/*.log`). Changes re-classify your active scan automatically.
                       </p>
+                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                        <span className="text-caption-1-medium text-text-tertiary">Quick presets:</span>
+                        {RULE_PRESETS.map((preset) => (
+                          <Button
+                            key={preset.pattern}
+                            variant="secondary"
+                            size="xs"
+                            leadingIcon={RiAddLine}
+                            onClick={() => handleAddPreset(preset)}
+                          >
+                            {preset.label}
+                          </Button>
+                        ))}
+                      </div>
                     </div>
-                    <div className="grid gap-3 md:grid-cols-[1fr_1.4fr_140px_140px_auto] md:items-end">
+                    <div className="grid gap-3 md:grid-cols-[1fr_1.3fr_120px_120px_120px_auto] md:items-end">
                       <Input
                         label="Rule name"
                         placeholder="Turbo cache"
@@ -458,6 +549,13 @@ export function SmartCleanWorkspace({
                         placeholder="Any"
                         value={ruleMinAge}
                         onChange={setRuleMinAge}
+                      />
+                      <Input
+                        label="Min size (MB)"
+                        type="number"
+                        placeholder="Any"
+                        value={ruleMinSizeMb}
+                        onChange={setRuleMinSizeMb}
                       />
                       <Button
                         variant="primary"
@@ -505,6 +603,11 @@ export function SmartCleanWorkspace({
                                 {rule.minAgeDays != null && (
                                   <Chip variant="caption" color="neutral">
                                     ≥ {rule.minAgeDays}d old
+                                  </Chip>
+                                )}
+                                {rule.minSizeBytes != null && rule.minSizeBytes > 0 && (
+                                  <Chip variant="caption" color="neutral">
+                                    ≥ {Math.round((rule.minSizeBytes / 1_048_576) * 10) / 10} MB
                                   </Chip>
                                 )}
                               </div>
@@ -606,13 +709,24 @@ export function SmartCleanWorkspace({
 
       {/* Sticky Cleanup Footer */}
       <footer className="flex shrink-0 flex-wrap items-center justify-between gap-4 border-t border-separator-border bg-background-primary-default px-6 py-3.5">
-        <div>
-          <div className="text-caption-1-medium text-text-secondary">
-            {stagedItems.length} item(s) selected
+        <div className="flex items-center gap-3">
+          <div>
+            <div className="text-caption-1-medium text-text-secondary">
+              {stagedItems.length} item(s) selected
+            </div>
+            <div className="font-mono text-title-3-semibold text-text-primary tabular-nums">
+              <AnimatedBytes bytes={stagedBytes} />
+            </div>
           </div>
-          <div className="font-mono text-title-3-semibold text-text-primary tabular-nums">
-            <AnimatedBytes bytes={stagedBytes} />
-          </div>
+          {stagedItems.length > 0 && (
+            <Button
+              variant="ghost"
+              size="xs"
+              onClick={() => setStagedIds(new Set())}
+            >
+              Clear selection
+            </Button>
+          )}
         </div>
         <div className="flex items-center gap-2">
           <Button

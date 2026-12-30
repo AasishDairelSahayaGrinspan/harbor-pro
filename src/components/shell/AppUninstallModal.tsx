@@ -3,6 +3,7 @@ import {
   RiApps2Line,
   RiDeleteBinLine,
   RiErrorWarningLine,
+  RiFolderOpenLine,
 } from "@remixicon/react";
 import {
   Modal,
@@ -44,8 +45,10 @@ function UninstallAppThumb({ path }: { path: string }) {
 
 export function AppUninstallModal({
   onCompleted,
+  onRestored,
 }: {
   onCompleted: (batchId?: string | null) => void;
+  onRestored?: () => void;
 }) {
   const appPath = useHarborStore((s) => s.appUninstallPath);
   const close = useHarborStore((s) => s.closeAppUninstall);
@@ -163,6 +166,7 @@ export function AppUninstallModal({
                   const h = await harborApi.getAuditHistory();
                   setScanState({ auditHistory: h, lastTrashBatchId: null });
                   bumpFinderRefresh();
+                  onRestored?.();
                 } else if (rr.errors.length > 0) {
                   toast.error("Couldn't restore app", { description: rr.errors[0] });
                 }
@@ -321,9 +325,24 @@ export function AppUninstallModal({
                             </div>
                           </div>
                         </div>
-                        <span className="shrink-0 font-mono text-body-2-medium text-text-secondary tabular-nums">
-                          {formatBytes(item.sizeBytes)}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            iconOnly
+                            leadingIcon={RiFolderOpenLine}
+                            aria-label={`Reveal ${item.name} in Finder`}
+                            title="Reveal in macOS Finder"
+                            onClick={() =>
+                              void harborApi
+                                .revealInFinder(item.path)
+                                .catch((err) => toast.error(String(err)))
+                            }
+                          />
+                          <span className="font-mono text-body-2-medium text-text-secondary tabular-nums">
+                            {formatBytes(item.sizeBytes)}
+                          </span>
+                        </div>
                       </div>
                     ))}
                   </div>

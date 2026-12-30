@@ -1,18 +1,26 @@
 import {
   RiApps2Line,
+  RiArrowLeftRightLine,
   RiComputerLine,
   RiDeleteBinLine,
   RiDownload2Line,
+  RiEjectLine,
+  RiEyeOffLine,
   RiFileCopyLine,
   RiFileTextLine,
+  RiFilmLine,
   RiGalleryView2,
   RiGridLine,
   RiHardDrive2Line,
   RiHome5Line,
+  RiImage2Line,
+  RiLayoutBottomLine,
   RiLayoutColumnLine,
   RiListCheck,
   RiMoonLine,
+  RiMusic2Line,
   RiPieChart2Line,
+  RiRouteLine,
   RiSparklingLine,
   RiSunLine,
   RiTerminalBoxLine,
@@ -25,11 +33,14 @@ import {
 } from "@/components/base/command-palette/command-palette";
 import { harborApi } from "@/lib/tauri";
 import { useHarborStore } from "@/store/useHarborStore";
+import type { VolumeInfo } from "@shared/types";
 
 export function AppCommandPalette({
   onTriggerScan,
+  onEjectVolume,
 }: {
   onTriggerScan: (target?: string) => void;
+  onEjectVolume?: (vol: VolumeInfo) => void;
 }) {
   const isOpen = useHarborStore((s) => s.commandPaletteOpen);
   const setOpen = useHarborStore((s) => s.setCommandPaletteOpen);
@@ -37,14 +48,24 @@ export function AppCommandPalette({
   const setThemeMode = useHarborStore((s) => s.setThemeMode);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
   const setFinderViewMode = useHarborStore((s) => s.setFinderViewMode);
+  const dualPane = useHarborStore((s) => s.finderDualPane);
+  const setDualPane = useHarborStore((s) => s.setFinderDualPane);
+  const showHidden = useHarborStore((s) => s.finderShowHidden);
+  const setShowHidden = useHarborStore((s) => s.setFinderShowHidden);
+  const showPathBar = useHarborStore((s) => s.finderShowPathBar);
+  const setShowPathBar = useHarborStore((s) => s.setFinderShowPathBar);
+  const showStatusBar = useHarborStore((s) => s.finderShowStatusBar);
+  const setShowStatusBar = useHarborStore((s) => s.setFinderShowStatusBar);
   const homeDir = useHarborStore((s) => s.homeDir);
   const volumes = useHarborStore((s) => s.volumes);
+
+  const homeJoin = (sub: string) => (homeDir === "~" ? `~/${sub}` : `${homeDir}/${sub}`);
 
   return (
     <CommandPalette
       isOpen={isOpen}
       onOpenChange={setOpen}
-      placeholder="Jump to folder, Finder view, theme, or Pier tool…"
+      placeholder="Jump to folder, Finder view, toggle, theme, or Pier tool…"
     >
       <CommandPaletteSection title="Favorites">
         <CommandPaletteItem
@@ -67,7 +88,7 @@ export function AppCommandPalette({
           id="fav-desktop"
           icon={RiComputerLine}
           description="Finder"
-          onAction={() => navigateFinder(homeDir === "~" ? "~/Desktop" : `${homeDir}/Desktop`)}
+          onAction={() => navigateFinder(homeJoin("Desktop"))}
         >
           Desktop
         </CommandPaletteItem>
@@ -75,7 +96,7 @@ export function AppCommandPalette({
           id="fav-documents"
           icon={RiFileTextLine}
           description="Finder"
-          onAction={() => navigateFinder(homeDir === "~" ? "~/Documents" : `${homeDir}/Documents`)}
+          onAction={() => navigateFinder(homeJoin("Documents"))}
         >
           Documents
         </CommandPaletteItem>
@@ -83,9 +104,33 @@ export function AppCommandPalette({
           id="fav-downloads"
           icon={RiDownload2Line}
           description="Finder"
-          onAction={() => navigateFinder(homeDir === "~" ? "~/Downloads" : `${homeDir}/Downloads`)}
+          onAction={() => navigateFinder(homeJoin("Downloads"))}
         >
           Downloads
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="fav-pictures"
+          icon={RiImage2Line}
+          description="Finder"
+          onAction={() => navigateFinder(homeJoin("Pictures"))}
+        >
+          Pictures
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="fav-movies"
+          icon={RiFilmLine}
+          description="Finder"
+          onAction={() => navigateFinder(homeJoin("Movies"))}
+        >
+          Movies
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="fav-music"
+          icon={RiMusic2Line}
+          description="Finder"
+          onAction={() => navigateFinder(homeJoin("Music"))}
+        >
+          Music
         </CommandPaletteItem>
         <CommandPaletteItem
           id="fav-home"
@@ -152,6 +197,45 @@ export function AppCommandPalette({
         </CommandPaletteItem>
       </CommandPaletteSection>
 
+      <CommandPaletteSection title="Finder Layout & Toggles">
+        <CommandPaletteItem
+          id="toggle-dual-pane"
+          icon={RiArrowLeftRightLine}
+          description={dualPane ? "Currently On" : "Currently Off"}
+          onAction={() => {
+            setWorkspace("finder");
+            setDualPane(!dualPane);
+          }}
+        >
+          Toggle Dual Pane
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="toggle-hidden"
+          icon={RiEyeOffLine}
+          shortcut="⇧⌘."
+          description={showHidden ? "Showing Hidden" : "Hidden Files Off"}
+          onAction={() => setShowHidden(!showHidden)}
+        >
+          Toggle Hidden Files
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="toggle-path-bar"
+          icon={RiRouteLine}
+          description={showPathBar ? "Visible" : "Hidden"}
+          onAction={() => setShowPathBar(!showPathBar)}
+        >
+          Toggle Path Bar
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="toggle-status-bar"
+          icon={RiLayoutBottomLine}
+          description={showStatusBar ? "Visible" : "Hidden"}
+          onAction={() => setShowStatusBar(!showStatusBar)}
+        >
+          Toggle Status Bar
+        </CommandPaletteItem>
+      </CommandPaletteSection>
+
       <CommandPaletteSection title="Pier Tools">
         <CommandPaletteItem
           id="nav-apps"
@@ -188,6 +272,14 @@ export function AppCommandPalette({
           onAction={() => onTriggerScan(homeDir)}
         >
           Scan Home Folder
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="scan-root"
+          icon={RiHardDrive2Line}
+          description="/"
+          onAction={() => onTriggerScan("/")}
+        >
+          Scan Macintosh HD
         </CommandPaletteItem>
         <CommandPaletteItem
           id="open-terminal"
@@ -236,6 +328,20 @@ export function AppCommandPalette({
               Open {v.name}
             </CommandPaletteItem>
           ))}
+          {onEjectVolume &&
+            volumes
+              .filter((v) => !v.isSystem)
+              .map((v) => (
+                <CommandPaletteItem
+                  key={`eject-${v.mountPoint}`}
+                  id={`eject-${v.mountPoint}`}
+                  icon={RiEjectLine}
+                  description={v.mountPoint}
+                  onAction={() => onEjectVolume(v)}
+                >
+                  Eject {v.name}
+                </CommandPaletteItem>
+              ))}
         </CommandPaletteSection>
       )}
     </CommandPalette>
