@@ -191,7 +191,11 @@ pub fn is_uninstallable_app(app_path: &Path) -> Result<()> {
 
     let in_sys_apps = canon.starts_with("/Applications");
     let in_user_apps = dirs::home_dir()
-        .map(|h| canon.starts_with(h.join("Applications")))
+        .map(|h| {
+            let ua = h.join("Applications");
+            let ua_canon = std::fs::canonicalize(&ua).unwrap_or(ua);
+            canon.starts_with(&ua_canon)
+        })
         .unwrap_or(false);
     if !in_sys_apps && !in_user_apps {
         return Err(anyhow!(
@@ -272,15 +276,21 @@ fn scan_volume_for_installers(root: &Path) -> (Vec<AppBundleMeta>, Vec<String>) 
         }
     }
 
-    apps.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    apps.sort_by(|a, b| {
+        a.name
+            .to_lowercase()
+            .cmp(&b.name.to_lowercase())
+            .then_with(|| a.source_path.cmp(&b.source_path))
+    });
     pkgs.sort();
     (apps, pkgs)
 }
 
 pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
-    let p = Path::new(path);
+    let expanded = crate::scanner::expand_tilde(path);
+    let p = Path::new(&expanded);
     if !p.exists() {
-        return Err(anyhow!("Installer path does not exist: {}", path));
+        return Err(anyhow!("Installer path does not exist: {}", expanded));
     }
     let source_size_bytes = dir_size_bytes(p);
 
@@ -301,7 +311,7 @@ pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
         }
 
         if mounted_volume_path.is_none() {
-            let mounted = macos::mount_disk_image(path)?;
+            let mounted = macos::mount_disk_image(&expanded)?;
             mounted_volume_path = Some(mounted.primary_mount_point);
             mounted_by_harbor = true;
         }
@@ -311,7 +321,7 @@ pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
             .ok_or_else(|| anyhow!("Disk image has no mount point"))?;
         let (apps, pkg_paths) = scan_volume_for_installers(Path::new(&mp));
         return Ok(AppInstallInspection {
-            source_path: path.to_string(),
+            source_path: expanded,
             source_kind: "dmg".into(),
             mounted_volume_path,
             mounted_by_harbor,
@@ -323,12 +333,12 @@ pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
 
     if is_pkg_path(p) {
         return Ok(AppInstallInspection {
-            source_path: path.to_string(),
+            source_path: expanded.clone(),
             source_kind: "pkg".into(),
             mounted_volume_path: None,
             mounted_by_harbor: false,
             apps: Vec::new(),
-            pkg_paths: vec![path.to_string()],
+            pkg_paths: vec![expanded],
             source_size_bytes,
         });
     }
@@ -349,7 +359,7 @@ pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
             }
         }
         return Ok(AppInstallInspection {
-            source_path: path.to_string(),
+            source_path: expanded,
             source_kind: "app".into(),
             mounted_volume_path,
             mounted_by_harbor: false,
@@ -359,7 +369,7 @@ pub fn inspect_app_installer(path: &str) -> Result<AppInstallInspection> {
         });
     }
 
-    Err(anyhow!("Unsupported installer file: {}", path))
+    Err(anyhow!("Unsupported installer file: {}", expanded))
 }
 
 fn is_permission_error_text(msg: &str) -> bool {
@@ -372,16 +382,18 @@ fn is_permission_error_text(msg: &str) -> bool {
 }
 
 pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInstallResult> {
-    let src = Path::new(&req.app_source_path);
+    let src_expanded = crate::scanner::expand_tilde(&req.app_source_path);
+    let src = Path::new(&src_expanded);
     if !is_app_bundle_dir(src) {
-        return Err(anyhow!("Source is not a valid .app bundle: {}", req.app_source_path));
+        return Err(anyhow!("Source is not a valid .app bundle: {}", src_expanded));
     }
     let meta = read_app_bundle_meta(src)?;
 
     let home = dirs::home_dir();
     let user_apps_dir = home.as_ref().map(|h| h.join("Applications"));
     let expanded_dest = crate::scanner::expand_tilde(&req.destination_dir);
-    let dest_dir_raw = Path::new(&expanded_dest);
+    let dest_trimmed = expanded_dest.trim_end_matches('/');
+    let dest_dir_raw = Path::new(dest_trimmed);
     let dest_dir = if dest_dir_raw == Path::new("/Applications") {
         PathBuf::from("/Applications")
     } else if user_apps_dir
@@ -408,6 +420,12 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
     if let Ok(m) = std::fs::symlink_metadata(&dest_path) {
         if (m.st_flags() & UF_RESTRICTED) != 0 {
             return Err(anyhow!("Destination app is SIP-protected."));
+        }
+        let (_, dest_bid, _, _) = read_info_plist_fields(&dest_path);
+        if let Some(ref bid) = dest_bid {
+            if bid.to_ascii_lowercase().starts_with("com.apple.") {
+                return Err(anyhow!("Cannot overwrite Apple system app ({}).", bid));
+            }
         }
     }
 
@@ -464,7 +482,7 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
     let mut installed_ok = false;
     if !need_admin_replace {
         let out = Command::new("ditto")
-            .args([&req.app_source_path, &dest_str])
+            .args([&src_expanded, &dest_str])
             .output()
             .map_err(|e| anyhow!("Failed to run ditto: {}", e))?;
         if out.status.success() {
@@ -499,7 +517,7 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
   end if
 end run"#;
         let out = Command::new("osascript")
-            .args(["-e", script, "--", &req.app_source_path, &dest_str, replace_flag])
+            .args(["-e", script, "--", &src_expanded, &dest_str, replace_flag])
             .output()
             .map_err(|e| anyhow!("Failed to launch macOS permission prompt: {}", e))?;
         if !out.status.success() {
@@ -541,7 +559,8 @@ end run"#;
 
     let mut trashed_installer = false;
     if let Some(ref installer_path) = req.trash_installer_path {
-        let ip = Path::new(installer_path);
+        let ip_expanded = crate::scanner::expand_tilde(installer_path);
+        let ip = Path::new(&ip_expanded);
         if ip.exists() && is_protected_path(ip).is_none() {
             let size = dir_size_bytes(ip);
             let direct_preexisted = crate::executor::trash_direct_entry_exists(ip);
@@ -551,7 +570,7 @@ end run"#;
                     audit_items.push(AuditItemRecord {
                         id: Uuid::new_v4().to_string(),
                         batch_id: batch_id.clone(),
-                        original_path: installer_path.clone(),
+                        original_path: ip_expanded,
                         trash_path: crate::executor::resolve_trashed_path_after_delete(
                             ip,
                             direct_preexisted,
@@ -600,15 +619,16 @@ end run"#;
 }
 
 pub fn open_pkg_installer(path: &str) -> Result<()> {
-    let p = Path::new(path);
+    let expanded = crate::scanner::expand_tilde(path);
+    let p = Path::new(&expanded);
     if !p.exists() {
-        return Err(anyhow!("Installer package does not exist: {}", path));
+        return Err(anyhow!("Installer package does not exist: {}", expanded));
     }
     if !is_pkg_path(p) {
-        return Err(anyhow!("Not a .pkg or .mpkg installer: {}", path));
+        return Err(anyhow!("Not a .pkg or .mpkg installer: {}", expanded));
     }
     Command::new("open")
-        .args(["-a", "Installer", path])
+        .args(["-a", "Installer", &expanded])
         .spawn()
         .map_err(|e| anyhow!("Failed to open macOS Installer: {}", e))?;
     Ok(())
@@ -647,6 +667,66 @@ fn scan_library_index(library_root: &Path) -> LibraryIndex {
         }
     }
     entries_out
+}
+
+/// Validates that a leftover deletion candidate is strictly an item *inside*
+/// one of `LIBRARY_SUBDIRS` (at least two path components below `lib_root`),
+/// never `lib_root` itself or a top-level subdirectory like `~/Library/Caches`.
+pub fn is_valid_library_leftover_path(lib_root: &Path, candidate: &Path) -> bool {
+    if candidate
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return false;
+    }
+    let Ok(meta) = std::fs::symlink_metadata(candidate) else {
+        return false;
+    };
+    let lib_canon = std::fs::canonicalize(lib_root).unwrap_or_else(|_| lib_root.to_path_buf());
+    let rel = if meta.file_type().is_symlink() {
+        let Some(parent) = candidate.parent() else {
+            return false;
+        };
+        let Ok(parent_canon) = std::fs::canonicalize(parent) else {
+            return false;
+        };
+        if !parent_canon.starts_with(&lib_canon) {
+            return false;
+        }
+        let Ok(r) = candidate
+            .strip_prefix(lib_root)
+            .or_else(|_| candidate.strip_prefix(&lib_canon))
+        else {
+            return false;
+        };
+        r.to_path_buf()
+    } else {
+        let Ok(canon) = std::fs::canonicalize(candidate) else {
+            return false;
+        };
+        let Ok(r) = canon.strip_prefix(&lib_canon) else {
+            return false;
+        };
+        r.to_path_buf()
+    };
+
+    let comps: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            Component::Normal(s) => Some(s.to_string_lossy().to_string()),
+            _ => None,
+        })
+        .collect();
+    if comps.len() < 2 {
+        return false;
+    }
+    let subdir_ok = LIBRARY_SUBDIRS
+        .iter()
+        .any(|(sub, _)| sub.eq_ignore_ascii_case(&comps[0]));
+    if !subdir_ok {
+        return false;
+    }
+    is_protected_path(candidate).is_none()
 }
 
 fn find_app_leftovers_from_index(
@@ -771,10 +851,11 @@ pub fn find_running_pids(app_path: &str) -> Vec<u32> {
 }
 
 pub fn inspect_app_uninstall(app_path: &str) -> Result<AppUninstallInspection> {
-    let p = Path::new(app_path);
+    let expanded = crate::scanner::expand_tilde(app_path);
+    let p = Path::new(&expanded);
     is_uninstallable_app(p)?;
     let meta = read_app_bundle_meta(p)?;
-    let running_pids = find_running_pids(app_path);
+    let running_pids = find_running_pids(&expanded);
     let is_running = !running_pids.is_empty();
 
     let leftovers = dirs::home_dir()
@@ -785,7 +866,7 @@ pub fn inspect_app_uninstall(app_path: &str) -> Result<AppUninstallInspection> {
     let total_reclaimable_bytes = meta.size_bytes.saturating_add(leftover_bytes);
 
     Ok(AppUninstallInspection {
-        app_path: app_path.to_string(),
+        app_path: expanded,
         app_name: meta.name,
         bundle_id: meta.bundle_id,
         version: meta.version,
@@ -798,43 +879,51 @@ pub fn inspect_app_uninstall(app_path: &str) -> Result<AppUninstallInspection> {
 }
 
 pub fn uninstall_app(db: &Arc<Database>, req: AppUninstallRequest) -> Result<AppUninstallResult> {
-    let app_path = Path::new(&req.app_path);
+    let app_expanded = crate::scanner::expand_tilde(&req.app_path);
+    let app_path = Path::new(&app_expanded);
     is_uninstallable_app(app_path)?;
 
     let home = dirs::home_dir().ok_or_else(|| anyhow!("Couldn't determine home directory"))?;
     let lib_root = home.join("Library");
-    let lib_canon = std::fs::canonicalize(&lib_root).unwrap_or_else(|_| lib_root.clone());
 
     let mut validated_leftovers: Vec<PathBuf> = Vec::new();
+    let mut seen_leftovers: HashSet<String> = HashSet::new();
     for raw in &req.leftover_paths {
-        let lp = Path::new(raw);
+        let expanded = crate::scanner::expand_tilde(raw);
+        let norm = if expanded.len() > 1 {
+            expanded.trim_end_matches('/')
+        } else {
+            expanded.as_str()
+        };
+        let lp = Path::new(norm);
         if lp.components().any(|c| matches!(c, Component::ParentDir)) {
-            continue;
+            return Err(anyhow!(
+                "Refused to remove invalid or non-Library path: {}",
+                raw
+            ));
         }
         let Ok(meta) = std::fs::symlink_metadata(lp) else {
             continue;
         };
-        let within_library = if meta.file_type().is_symlink() {
-            lp.starts_with(&lib_root)
-        } else {
-            let Ok(canon) = std::fs::canonicalize(lp) else {
-                continue;
-            };
-            canon.starts_with(&lib_canon)
-        };
-        if !within_library {
+        if !is_valid_library_leftover_path(&lib_root, lp) {
             return Err(anyhow!(
-                "Refused to remove path outside ~/Library: {}",
+                "Refused to remove invalid or non-Library path: {}",
                 raw
             ));
         }
-        if is_protected_path(lp).is_some() {
-            continue;
+        let dedup_key = if meta.file_type().is_symlink() {
+            norm.to_string()
+        } else {
+            std::fs::canonicalize(lp)
+                .map(|c| c.to_string_lossy().to_string())
+                .unwrap_or_else(|_| norm.to_string())
+        };
+        if seen_leftovers.insert(dedup_key) {
+            validated_leftovers.push(lp.to_path_buf());
         }
-        validated_leftovers.push(lp.to_path_buf());
     }
 
-    if !find_running_pids(&req.app_path).is_empty() {
+    if !find_running_pids(&app_expanded).is_empty() {
         if !req.quit_if_running {
             return Err(anyhow!(
                 "{} is currently running. Quit the app before uninstalling.",
@@ -849,11 +938,11 @@ end run"#;
             .output();
         for _ in 0..6 {
             std::thread::sleep(Duration::from_millis(250));
-            if find_running_pids(&req.app_path).is_empty() {
+            if find_running_pids(&app_expanded).is_empty() {
                 break;
             }
         }
-        if !find_running_pids(&req.app_path).is_empty() {
+        if !find_running_pids(&app_expanded).is_empty() {
             return Err(anyhow!(
                 "{} is still running. Please quit it manually and try again.",
                 req.app_name
@@ -1052,6 +1141,7 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
         b.total_size_bytes
             .cmp(&a.total_size_bytes)
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
     });
     Ok(apps)
 }

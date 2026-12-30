@@ -68,6 +68,7 @@ import {
   formatBytes,
   isAppBundleEntry,
   isDiskImageExt,
+  isPathInBin,
   isTrashFinderPath,
   isVirtualFinderPath,
   parentDir,
@@ -332,7 +333,7 @@ export function FinderPane({
   const canGoForward = activeTab.index < activeTab.entries.length - 1;
   const isVirtual = isVirtualFinderPath(path);
   const isTrash = isTrashFinderPath(path);
-  const inBin = isTrash || path.endsWith("/.Trash") || path.includes("/.Trash/");
+  const inBin = isPathInBin(path);
   const canGoUp = !isVirtual && path !== "/" && path !== "~";
 
   const goBack = useCallback(() => {
@@ -2232,6 +2233,7 @@ export function FinderPane({
                 onOpen={itemActions.onOpen}
                 onGetInfo={itemActions.onGetInfo}
                 onMoveToTrash={itemActions.onMoveToTrash}
+                onPutBack={itemActions.onPutBack}
                 onMountImage={itemActions.onMountImage}
                 onInstallApp={itemActions.onInstallApp}
                 onOpenPkgInstaller={itemActions.onOpenPkgInstaller}

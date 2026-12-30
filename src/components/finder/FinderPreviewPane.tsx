@@ -8,6 +8,7 @@ import {
   RiFolderOpenLine,
   RiInformationLine,
   RiLockLine,
+  RiRestartLine,
   RiShieldCheckLine,
 } from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
@@ -22,6 +23,7 @@ import {
   isAppBundleEntry,
   isDiskImageExt,
   isInstalledAppPath,
+  isPathInBin,
   isPkgExt,
   tagColorDotClass,
 } from "@/lib/format";
@@ -37,6 +39,7 @@ interface FinderPreviewPaneProps {
   onOpen: (entry: FinderEntry) => void;
   onGetInfo: (entry: FinderEntry) => void;
   onMoveToTrash: (entry: FinderEntry) => void;
+  onPutBack?: (entry: FinderEntry) => void;
   onMountImage?: (entry: FinderEntry) => void;
   onInstallApp?: (entry: FinderEntry) => void;
   onOpenPkgInstaller?: (entry: FinderEntry) => void;
@@ -52,6 +55,7 @@ export function FinderPreviewPane({
   onOpen,
   onGetInfo,
   onMoveToTrash,
+  onPutBack,
   onMountImage,
   onInstallApp,
   onOpenPkgInstaller,
@@ -134,7 +138,7 @@ export function FinderPreviewPane({
 
   const primarySize = Math.max(entry.allocatedSize, entry.size);
   const isProtected = entry.riskTier === "protected";
-  const inBin = entry.path.includes("/.Trash/");
+  const inBin = isPathInBin(entry.path);
   const lowerPath = entry.path.toLowerCase();
   const isDiskImage = !entry.isDir && !inBin && isDiskImageExt(entry.extension);
   const isPkg = !entry.isDir && !inBin && isPkgExt(entry.extension);
@@ -392,6 +396,15 @@ export function FinderPreviewPane({
             onClick={() => onUninstallApp(entry)}
           >
             Uninstall…
+          </Button>
+        ) : inBin && onPutBack ? (
+          <Button
+            size="xs"
+            variant="secondary"
+            leadingIcon={RiRestartLine}
+            onClick={() => onPutBack(entry)}
+          >
+            Put Back
           </Button>
         ) : (
           <Button

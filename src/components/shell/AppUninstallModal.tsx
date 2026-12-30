@@ -154,43 +154,52 @@ export function AppUninstallModal({
       });
 
       onCompleted(res.batchId);
-      toast.success(`Uninstalled ${res.appName}`, {
-        description: `Moved ${res.removedCount} item(s) (${formatBytes(res.reclaimedBytes)}) to Bin.`,
-        actions: [
-          {
-            label: "Undo",
-            onClick: () => {
-              void harborApi
-                .restoreFromTrash(res.batchId)
-                .then(async (rr) => {
-                  if (rr.restoredCount > 0 && rr.errors.length === 0) {
-                    toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
-                    const h = await harborApi.getAuditHistory();
-                    setScanState({ auditHistory: h, lastTrashBatchId: null });
-                    bumpFinderRefresh();
-                    onRestored?.();
-                  } else if (rr.restoredCount > 0) {
-                    toast.info(
-                      `Restored ${rr.restoredCount} item(s), ${rr.errors.length} failed`,
-                      { description: rr.errors[0] },
-                    );
-                    const h = await harborApi.getAuditHistory();
-                    setScanState({ auditHistory: h, lastTrashBatchId: null });
-                    bumpFinderRefresh();
-                    onRestored?.();
-                  } else if (rr.errors.length > 0) {
-                    toast.error("Couldn't restore app", { description: rr.errors[0] });
-                  }
-                })
-                .catch((err) => toast.error(String(err)));
-            },
+      let undoStarted = false;
+      const undoActions = [
+        {
+          label: "Undo",
+          onClick: () => {
+            if (undoStarted) return;
+            undoStarted = true;
+            void harborApi
+              .restoreFromTrash(res.batchId)
+              .then(async (rr) => {
+                if (rr.restoredCount > 0 && rr.errors.length === 0) {
+                  toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({ auditHistory: h, lastTrashBatchId: null });
+                  bumpFinderRefresh();
+                  onRestored?.();
+                } else if (rr.restoredCount > 0) {
+                  toast.info(
+                    `Restored ${rr.restoredCount} item(s), ${rr.errors.length} failed`,
+                    { description: rr.errors[0] },
+                  );
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({ auditHistory: h, lastTrashBatchId: null });
+                  bumpFinderRefresh();
+                  onRestored?.();
+                } else if (rr.errors.length > 0) {
+                  toast.error("Couldn't restore app", { description: rr.errors[0] });
+                }
+              })
+              .catch((err) => toast.error(String(err)))
+              .finally(() => {
+                undoStarted = false;
+              });
           },
-        ],
-      });
+        },
+      ];
 
       if (res.errors.length > 0) {
-        toast.info("Some leftovers couldn't be removed", {
-          description: res.errors[0],
+        toast.info(`Uninstalled ${res.appName} with ${res.errors.length} warning(s)`, {
+          description: `Moved ${res.removedCount} item(s) (${formatBytes(res.reclaimedBytes)}) to Bin. ${res.errors[0]}`,
+          actions: undoActions,
+        });
+      } else {
+        toast.success(`Uninstalled ${res.appName}`, {
+          description: `Moved ${res.removedCount} item(s) (${formatBytes(res.reclaimedBytes)}) to Bin.`,
+          actions: undoActions,
         });
       }
       close();

@@ -2091,4 +2091,90 @@ mod tests {
         let payload = scanner::get_treemap_buckets(&idx, 0, 2, f64::NAN).unwrap();
         assert!(!payload.buckets.is_empty());
     }
+
+    #[test]
+    fn apps_library_leftover_validator_blocks_library_root_and_top_level_subdirs() {
+        let tmp = TempDir::new().unwrap();
+        let lib_root = tmp.path().join("Library");
+        let cache_item = lib_root.join("Caches/com.example.demo");
+        let app_sup_item = lib_root.join("Application Support/Demo");
+        let unknown_item = lib_root.join("Unknown/item");
+        let outside = tmp.path().join("outside.txt");
+        fs::create_dir_all(&cache_item).unwrap();
+        fs::create_dir_all(&app_sup_item).unwrap();
+        fs::create_dir_all(&unknown_item).unwrap();
+        fs::write(&outside, b"safe").unwrap();
+
+        assert!(!apps::is_valid_library_leftover_path(&lib_root, &lib_root));
+        assert!(!apps::is_valid_library_leftover_path(&lib_root, &lib_root.join("Caches")));
+        assert!(!apps::is_valid_library_leftover_path(
+            &lib_root,
+            &lib_root.join("Application Support")
+        ));
+        assert!(!apps::is_valid_library_leftover_path(&lib_root, &unknown_item));
+        assert!(!apps::is_valid_library_leftover_path(&lib_root, &outside));
+        assert!(!apps::is_valid_library_leftover_path(
+            &lib_root,
+            &lib_root.join("Caches/../Caches/com.example.demo")
+        ));
+        assert!(apps::is_valid_library_leftover_path(&lib_root, &cache_item));
+        assert!(apps::is_valid_library_leftover_path(&lib_root, &app_sup_item));
+    }
+
+    #[test]
+    fn macos_unmount_rejects_boot_volume_and_set_finder_tags_rejects_missing_path() {
+        assert!(macos::unmount_volume("/", false).is_err());
+        assert!(macos::unmount_volume("/Volumes/..", false).is_err());
+        assert!(macos::unmount_volume("/Volumes/bad\0name", false).is_err());
+
+        if let Ok(entries) = fs::read_dir("/Volumes") {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if fs::canonicalize(&p).ok().as_deref() == Some(Path::new("/")) {
+                    let res = macos::unmount_volume(&p.to_string_lossy(), false);
+                    assert!(res.is_err());
+                    assert!(res.unwrap_err().to_string().contains("Refused"));
+                }
+            }
+        }
+
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing.txt");
+        assert!(macos::set_finder_tags(&missing.to_string_lossy(), vec![]).is_err());
+    }
+
+    #[test]
+    fn db_insert_audit_batch_normalizes_trailing_slash_in_trash_path() {
+        let database = db::Database::open_in_memory().unwrap();
+        let batch = models::CleanupBatch {
+            id: "insert-norm-batch".into(),
+            timestamp_ms: 1_700_000_000_001,
+            mode: DeletionMode::MoveToTrash,
+            label: "Insert slash norm".into(),
+            item_count: 1,
+            reclaimed_bytes: 128,
+            restored: false,
+            restored_at_ms: None,
+            items: vec![models::AuditItemRecord {
+                id: "insert-norm-item".into(),
+                batch_id: "insert-norm-batch".into(),
+                original_path: "/tmp/Bundle".into(),
+                trash_path: Some("/Users/me/.Trash/Bundle/".into()),
+                size_bytes: 128,
+                risk_tier: RiskTier::Review,
+                restored: false,
+                error: None,
+            }],
+        };
+        database.insert_audit_batch(&batch).unwrap();
+        let found = database.find_audit_original_for_trash("/Users/me/.Trash/Bundle");
+        assert_eq!(
+            found,
+            Some((
+                "insert-norm-batch".into(),
+                "insert-norm-item".into(),
+                "/tmp/Bundle".into()
+            ))
+        );
+    }
 }

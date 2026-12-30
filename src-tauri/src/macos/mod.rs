@@ -132,7 +132,8 @@ pub fn open_in_terminal(path: &str) -> Result<()> {
 }
 
 pub fn get_finder_tags(path: &str) -> Vec<FinderTag> {
-    let Ok(Some(bytes)) = xattr::get(path, USER_TAGS_XATTR) else {
+    let expanded = crate::scanner::expand_tilde(path);
+    let Ok(Some(bytes)) = xattr::get(&expanded, USER_TAGS_XATTR) else {
         return Vec::new();
     };
     let Ok(val) = plist::Value::from_reader(Cursor::new(bytes)) else {
@@ -175,19 +176,23 @@ pub fn normalize_finder_tags(tags: Vec<FinderTag>) -> Vec<FinderTag> {
 }
 
 pub fn set_finder_tags(path: &str, tags: Vec<FinderTag>) -> Result<()> {
+    let expanded = crate::scanner::expand_tilde(path);
+    if std::fs::symlink_metadata(&expanded).is_err() {
+        return Err(anyhow!("Path does not exist: {}", expanded));
+    }
     let arr: Vec<plist::Value> = normalize_finder_tags(tags)
         .into_iter()
         .map(|t| plist::Value::String(format!("{}\n{}", t.name, t.color_index)))
         .collect();
     if arr.is_empty() {
-        let _ = xattr::remove(path, USER_TAGS_XATTR);
+        let _ = xattr::remove(&expanded, USER_TAGS_XATTR);
         return Ok(());
     }
     let val = plist::Value::Array(arr);
     let mut buf = Vec::new();
     val.to_writer_binary(&mut buf)
         .map_err(|e| anyhow!("Failed to encode Finder tags plist: {}", e))?;
-    xattr::set(path, USER_TAGS_XATTR, &buf)
+    xattr::set(&expanded, USER_TAGS_XATTR, &buf)
         .map_err(|e| anyhow!("Failed to write Finder tags xattr: {}", e))?;
     Ok(())
 }
@@ -357,12 +362,13 @@ pub fn list_attached_disk_images() -> Vec<AttachedDiskImage> {
 }
 
 pub fn mount_disk_image(image_path: &str) -> Result<MountImageResult> {
-    let p = Path::new(image_path);
+    let expanded = crate::scanner::expand_tilde(image_path);
+    let p = Path::new(&expanded);
     if !p.exists() {
-        return Err(anyhow!("Disk image does not exist: {}", image_path));
+        return Err(anyhow!("Disk image does not exist: {}", expanded));
     }
     if !is_disk_image_path(p) {
-        return Err(anyhow!("Not a supported disk image file: {}", image_path));
+        return Err(anyhow!("Not a supported disk image file: {}", expanded));
     }
 
     let canon_target = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
@@ -382,7 +388,7 @@ pub fn mount_disk_image(image_path: &str) -> Result<MountImageResult> {
     }
 
     let mut child = Command::new("hdiutil")
-        .args(["attach", "-plist", "-noautoopen", image_path])
+        .args(["attach", "-plist", "-noautoopen", &expanded])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -440,12 +446,21 @@ fn friendly_unmount_error(stderr: &str) -> String {
 
 pub fn unmount_volume(mount_point: &str, force: bool) -> Result<String> {
     let trimmed = mount_point.trim().trim_end_matches('/');
-    if trimmed.is_empty() || trimmed == "/Volumes" || !trimmed.starts_with("/Volumes/") {
+    if trimmed.is_empty()
+        || trimmed.contains('\0')
+        || trimmed == "/Volumes"
+        || !trimmed.starts_with("/Volumes/")
+    {
         return Err(anyhow!("Refused to eject non-volume path: {}", mount_point));
     }
     let mp_path = Path::new(trimmed);
     if mp_path.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err(anyhow!("Invalid volume path: {}", mount_point));
+    }
+    if let Ok(canon) = std::fs::canonicalize(mp_path) {
+        if canon == Path::new("/") {
+            return Err(anyhow!("Refused to eject system boot volume: {}", mount_point));
+        }
     }
 
     let attached = list_attached_disk_images();

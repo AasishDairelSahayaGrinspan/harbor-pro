@@ -40,6 +40,7 @@ import {
   isAppBundleEntry,
   isDiskImageExt,
   isInstalledAppPath,
+  isPathInBin,
   isPkgExt,
   tagColorDotClass,
 } from "@/lib/format";
@@ -55,6 +56,7 @@ export function InspectorDrawer({
   const entry = useHarborStore((s) => s.inspectorEntry);
   const setEntry = useHarborStore((s) => s.setInspectorEntry);
   const homeDir = useHarborStore((s) => s.homeDir);
+  const setVolumes = useHarborStore((s) => s.setVolumes);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
   const openAppInstall = useHarborStore((s) => s.openAppInstall);
   const openAppUninstall = useHarborStore((s) => s.openAppUninstall);
@@ -64,6 +66,7 @@ export function InspectorDrawer({
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
   const [measuredSize, setMeasuredSize] = useState<PathSizeResult | null>(null);
   const [measuring, setMeasuring] = useState(false);
+  const [mounting, setMounting] = useState(false);
   const [blake3Hash, setBlake3Hash] = useState<string | null>(null);
   const [hashing, setHashing] = useState(false);
   const [hashCopied, setHashCopied] = useState(false);
@@ -77,6 +80,7 @@ export function InspectorDrawer({
     setBlake3Hash(null);
     setHashing(false);
     setHashCopied(false);
+    setMounting(false);
     if (!entry) {
       setTags([]);
       setPreview(null);
@@ -194,16 +198,19 @@ export function InspectorDrawer({
 
   const handleAddTag = async () => {
     const trimmed = newTagName.trim();
-    if (!entry || !trimmed) return;
+    if (!entry || !trimmed || savingTag) return;
+    const targetPath = entry.path;
     const next = [
       ...tags.filter((t) => t.name.toLowerCase() !== trimmed.toLowerCase()),
       { name: trimmed, colorIndex: newTagColor },
     ];
     setSavingTag(true);
     try {
-      await harborApi.setFinderTags(entry.path, next);
-      setTags(next);
-      setNewTagName("");
+      await harborApi.setFinderTags(targetPath, next);
+      if (activePathRef.current === targetPath) {
+        setTags(next);
+        setNewTagName("");
+      }
       bumpFinderRefresh();
       toast.success("Finder tag saved");
     } catch (err) {
@@ -214,20 +221,27 @@ export function InspectorDrawer({
   };
 
   const handleRemoveTag = async (name: string, colorIndex: number) => {
-    if (!entry) return;
+    if (!entry || savingTag) return;
+    const targetPath = entry.path;
     const next = tags.filter((t) => !(t.name === name && t.colorIndex === colorIndex));
+    setSavingTag(true);
     try {
-      await harborApi.setFinderTags(entry.path, next);
-      setTags(next);
+      await harborApi.setFinderTags(targetPath, next);
+      if (activePathRef.current === targetPath) {
+        setTags(next);
+      }
       bumpFinderRefresh();
     } catch (err) {
       toast.error("Couldn't remove tag", { description: String(err) });
+    } finally {
+      setSavingTag(false);
     }
   };
 
   const isApp = entry ? isAppBundleEntry(entry) : false;
   const lowerPath = entry?.path.toLowerCase() ?? "";
-  const inBin = Boolean(entry && entry.path.includes("/.Trash/"));
+  const inBin = Boolean(entry && isPathInBin(entry.path));
+  const whereFroms = (entry?.whereFroms ?? []).filter((u) => u.trim().length > 0);
   const isUserInstalledApp = Boolean(entry && isApp && isInstalledAppPath(entry.path, homeDir));
   const isInstallableApp = Boolean(
     entry &&
@@ -325,6 +339,10 @@ export function InspectorDrawer({
                   if (entry.isDir && !isApp) {
                     navigateFinder(entry.path);
                     setEntry(null);
+                  } else if (inBin) {
+                    toast.info("Item is in Bin", {
+                      description: "Put items back before opening or mounting them.",
+                    });
                   } else {
                     void harborApi
                       .openWithDefault(entry.path)
@@ -436,18 +454,31 @@ export function InspectorDrawer({
                     variant="secondary"
                     size="small"
                     leadingIcon={RiDiscLine}
-                    onClick={() =>
+                    disabled={mounting}
+                    onClick={() => {
+                      if (mounting) return;
+                      const reqPath = entry.path;
+                      setMounting(true);
                       void harborApi
-                        .mountDiskImage(entry.path)
+                        .mountDiskImage(reqPath)
                         .then((res) => {
+                          void harborApi
+                            .getDiskVolumes()
+                            .then(setVolumes)
+                            .catch(() => {});
                           toast.success(`Mounted ${entry.name}`);
-                          navigateFinder(res.primaryMountPoint);
-                          setEntry(null);
+                          if (activePathRef.current === reqPath) {
+                            navigateFinder(res.primaryMountPoint);
+                            setEntry(null);
+                          }
                         })
                         .catch((err) => toast.error(String(err)))
-                    }
+                        .finally(() => {
+                          if (activePathRef.current === reqPath) setMounting(false);
+                        });
+                    }}
                   >
-                    Mount Image
+                    {mounting ? "Mounting…" : "Mount Image"}
                   </Button>
                   <Button
                     variant="secondary"
@@ -593,14 +624,14 @@ export function InspectorDrawer({
             )}
 
             {/* Download source */}
-            {entry.whereFroms.length > 0 && (
+            {whereFroms.length > 0 && (
               <div className="rounded-xl border border-separator-border p-3.5">
                 <div className="mb-1.5 text-caption-1-semibold text-text-primary">
                   Downloaded from
                 </div>
-                {entry.whereFroms.map((url) => (
+                {whereFroms.map((url, idx) => (
                   <div
-                    key={url}
+                    key={`${url}-${idx}`}
                     dir="ltr"
                     className="break-all font-mono text-caption-1-regular text-accent-600"
                   >

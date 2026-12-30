@@ -85,6 +85,10 @@ export function isTrashFinderPath(path: string): boolean {
   return path === "pier://trash" || path === "harbor://trash";
 }
 
+export function isPathInBin(path: string): boolean {
+  return isTrashFinderPath(path) || path.endsWith("/.Trash") || path.includes("/.Trash/");
+}
+
 export function parentDir(path: string): string {
   if (!path || path === "/" || path === "~" || isVirtualFinderPath(path)) return "/";
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;

@@ -187,7 +187,6 @@ export function AppInstallModal({
 
       keepMountedRef.current = true;
       onCompleted(res.auditBatchId);
-      onRefreshVolumes();
 
       const parts: string[] = [`Installed to ${destDir}`];
       if (res.replacedPrevious) parts.push("previous version moved to Bin");
@@ -453,6 +452,11 @@ export function AppInstallModal({
                 >
                   Move .pkg to Bin
                 </Button>
+              </div>
+            )}
+            {pkgLaunched && inspection.sourceKind === "dmg" && (
+              <div className="rounded-xl border border-separator-border bg-status-blue-background/35 px-3 py-2.5 text-body-2-regular text-status-blue-text">
+                macOS Installer is running. Keep the disk image mounted until setup finishes, then eject it from Locations in the sidebar.
               </div>
             )}
           </div>

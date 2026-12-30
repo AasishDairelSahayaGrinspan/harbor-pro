@@ -185,7 +185,7 @@ export function FinderListView({
                 const displaySize =
                   entry.isDir && entry.sizeIsEstimated
                     ? "--"
-                    : formatBytes(entry.allocatedSize || entry.size);
+                    : formatBytes(Math.max(entry.allocatedSize, entry.size));
 
                 return (
                   <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
@@ -199,7 +199,7 @@ export function FinderListView({
                         e.dataTransfer.effectAllowed = "copyMove";
                       }}
                       onDragOver={(e) => {
-                        if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                        if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                         e.preventDefault();
                         e.stopPropagation();
                         e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -209,7 +209,7 @@ export function FinderListView({
                         if (dropTargetPath === entry.path) setDropTargetPath(null);
                       }}
                       onDrop={(e) => {
-                        if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
+                        if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                         const paths = readDraggedPaths(e.dataTransfer);
                         if (paths.length === 0) return;
                         e.preventDefault();
@@ -434,7 +434,7 @@ export function FinderIconView({
                       e.dataTransfer.effectAllowed = "copyMove";
                     }}
                     onDragOver={(e) => {
-                      if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                      if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                       e.preventDefault();
                       e.stopPropagation();
                       e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -444,7 +444,7 @@ export function FinderIconView({
                       if (dropTargetPath === entry.path) setDropTargetPath(null);
                     }}
                     onDrop={(e) => {
-                      if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
+                      if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                       const paths = readDraggedPaths(e.dataTransfer);
                       if (paths.length === 0) return;
                       e.preventDefault();
@@ -524,7 +524,7 @@ export function FinderIconView({
                             ))}
                             {showFolderSize && (
                               <span className="font-mono text-[10px] text-text-tertiary tabular-nums">
-                                {formatBytes(entry.allocatedSize || entry.size)}
+                                {formatBytes(Math.max(entry.allocatedSize, entry.size))}
                               </span>
                             )}
                           </div>
@@ -603,7 +603,7 @@ function MillerColumnPanel({
                     e.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={(e) => {
-                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -613,7 +613,7 @@ function MillerColumnPanel({
                     if (dropTargetPath === entry.path) setDropTargetPath(null);
                   }}
                   onDrop={(e) => {
-                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
+                    if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                     const paths = readDraggedPaths(e.dataTransfer);
                     if (paths.length === 0) return;
                     e.preventDefault();
@@ -833,6 +833,7 @@ export function FinderColumnView({
           onOpen={actions.onOpen}
           onGetInfo={actions.onGetInfo}
           onMoveToTrash={actions.onMoveToTrash}
+          onPutBack={actions.onPutBack}
           onMountImage={actions.onMountImage}
           onInstallApp={actions.onInstallApp}
           onOpenPkgInstaller={actions.onOpenPkgInstaller}
@@ -976,7 +977,7 @@ export function FinderGalleryView({
                     e.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={(e) => {
-                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -986,7 +987,7 @@ export function FinderGalleryView({
                     if (dropTargetPath === entry.path) setDropTargetPath(null);
                   }}
                   onDrop={(e) => {
-                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
+                    if (inTrash || !entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                     const paths = readDraggedPaths(e.dataTransfer);
                     if (paths.length === 0) return;
                     e.preventDefault();
@@ -1048,6 +1049,7 @@ export function FinderGalleryView({
         onOpen={actions.onOpen}
         onGetInfo={actions.onGetInfo}
         onMoveToTrash={actions.onMoveToTrash}
+        onPutBack={actions.onPutBack}
         onMountImage={actions.onMountImage}
         onInstallApp={actions.onInstallApp}
         onOpenPkgInstaller={actions.onOpenPkgInstaller}

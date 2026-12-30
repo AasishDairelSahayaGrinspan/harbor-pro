@@ -102,8 +102,8 @@ impl Database {
                 batch.timestamp_ms,
                 mode_str,
                 batch.label,
-                batch.item_count as i64,
-                batch.reclaimed_bytes as i64,
+                (batch.item_count as u64).min(i64::MAX as u64) as i64,
+                batch.reclaimed_bytes.min(i64::MAX as u64) as i64,
                 if batch.restored { 1 } else { 0 },
                 batch.restored_at_ms,
             ],
@@ -114,6 +114,13 @@ impl Database {
                 RiskTier::Review => "review",
                 RiskTier::Protected => "protected",
             };
+            let norm_trash = item.trash_path.as_deref().map(|tp| {
+                if tp.len() > 1 {
+                    tp.trim_end_matches('/')
+                } else {
+                    tp
+                }
+            });
             tx.execute(
                 "INSERT INTO audit_items (id, batch_id, original_path, trash_path, size_bytes, risk_tier, restored, error)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -121,8 +128,8 @@ impl Database {
                     item.id,
                     item.batch_id,
                     item.original_path,
-                    item.trash_path,
-                    item.size_bytes as i64,
+                    norm_trash,
+                    item.size_bytes.min(i64::MAX as u64) as i64,
                     tier_str,
                     if item.restored { 1 } else { 0 },
                     item.error,
@@ -303,7 +310,12 @@ impl Database {
                 } else {
                     path.as_str()
                 };
-                stmt.execute(params![norm, *logical as i64, *allocated as i64, now])?;
+                stmt.execute(params![
+                    norm,
+                    (*logical).min(i64::MAX as u64) as i64,
+                    (*allocated).min(i64::MAX as u64) as i64,
+                    now
+                ])?;
             }
         }
         let total_rows: i64 =
