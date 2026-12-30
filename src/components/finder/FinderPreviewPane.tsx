@@ -74,6 +74,7 @@ export function FinderPreviewPane({
     }
     let cancelled = false;
     if (!entry.isDir && !entry.isSymlink) {
+      setPreview(null);
       setMeasuredSize(null);
       setMeasuring(false);
       void harborApi
@@ -133,11 +134,18 @@ export function FinderPreviewPane({
 
   const primarySize = entry.allocatedSize || entry.size;
   const isProtected = entry.riskTier === "protected";
+  const inBin = entry.path.includes("/.Trash/");
+  const lowerPath = entry.path.toLowerCase();
   const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
   const isPkg = !entry.isDir && isPkgExt(entry.extension);
   const isApp = isAppBundleEntry(entry);
   const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
-  const isInstallableApp = isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/");
+  const isInstallableApp =
+    isApp &&
+    !isUserInstalledApp &&
+    !inBin &&
+    !lowerPath.startsWith("/system/") &&
+    !lowerPath.startsWith("/library/apple/");
 
   return (
     <aside
@@ -229,7 +237,7 @@ export function FinderPreviewPane({
                 </Chip>
                 {entry.tags.map((t) => (
                   <span
-                    key={t.name}
+                    key={`${t.name}-${t.colorIndex}`}
                     className="inline-flex items-center gap-1 rounded-full border border-separator-border bg-background-secondary-default px-2 py-0.5 text-caption-1-medium text-text-secondary"
                   >
                     <span className={cx("size-2 rounded-full", tagColorDotClass(t.colorIndex))} />
@@ -390,10 +398,10 @@ export function FinderPreviewPane({
             size="xs"
             variant="secondary"
             leadingIcon={RiDeleteBinLine}
-            disabled={isProtected}
+            disabled={isProtected || inBin}
             onClick={() => onMoveToTrash(entry)}
           >
-            Trash
+            Bin
           </Button>
         )}
       </div>

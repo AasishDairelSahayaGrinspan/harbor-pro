@@ -376,7 +376,7 @@ fn resolve_trash_path(original_path: &Path) -> Option<String> {
     let trash_dir = home.join(".Trash");
     let fname = original_path.file_name()?.to_string_lossy().to_string();
     let direct = trash_dir.join(&fname);
-    if direct.exists() {
+    if std::fs::symlink_metadata(&direct).is_ok() {
         return Some(direct.to_string_lossy().to_string());
     }
     let entries = std::fs::read_dir(&trash_dir).ok()?;
@@ -384,7 +384,7 @@ fn resolve_trash_path(original_path: &Path) -> Option<String> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if crate::executor::is_finder_trash_collision_name(&fname, &name) {
-            if let Ok(m) = entry.metadata() {
+            if let Ok(m) = std::fs::symlink_metadata(entry.path()) {
                 if let Ok(mt) = m.modified() {
                     if best.as_ref().map(|(bt, _)| mt > *bt).unwrap_or(true) {
                         best = Some((mt, entry.path()));
@@ -448,7 +448,7 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
     let mut replaced_previous = false;
     let mut need_admin_replace = false;
 
-    if dest_path.exists() {
+    if std::fs::symlink_metadata(&dest_path).is_ok() {
         if !req.replace_existing {
             return Err(anyhow!(
                 "{} already exists at {}. Enable replace to upgrade it.",
@@ -499,7 +499,10 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
     }
 
     if !installed_ok {
-        let replace_flag = if need_admin_replace && req.replace_existing && dest_path.exists() {
+        let replace_flag = if need_admin_replace
+            && req.replace_existing
+            && std::fs::symlink_metadata(&dest_path).is_ok()
+        {
             "1"
         } else {
             "0"
@@ -1031,6 +1034,10 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
         })
         .collect();
 
-    apps.sort_by(|a, b| b.total_size_bytes.cmp(&a.total_size_bytes));
+    apps.sort_by(|a, b| {
+        b.total_size_bytes
+            .cmp(&a.total_size_bytes)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+    });
     Ok(apps)
 }

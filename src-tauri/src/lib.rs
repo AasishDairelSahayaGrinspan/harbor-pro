@@ -1453,4 +1453,64 @@ mod tests {
         let res = macos::trigger_quick_look(&ql, "/nonexistent/pier/missing-file.txt");
         assert!(res.is_err());
     }
+
+    #[test]
+    fn permanent_delete_removes_dangling_symlink_cleanly() {
+        let dir = TempDir::new().unwrap();
+        let dangling = dir.path().join("broken_link");
+        std::os::unix::fs::symlink(dir.path().join("missing_target"), &dangling).unwrap();
+        assert!(!dangling.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let db = Arc::new(db::Database::open_in_memory().unwrap());
+        let tokens = DashMap::new();
+        let scans = DashMap::new();
+        let path_str = dangling.to_string_lossy().to_string();
+        let summary = cleaner::preview_cleanup(&tokens, &scans, &[path_str.clone()]);
+        assert_eq!(summary.item_count, 1);
+
+        let res = executor::execute_cleanup(
+            &db,
+            &tokens,
+            models::CleanupExecutionRequest {
+                items: vec![models::CleanupExecutionItem {
+                    id: "dangling-1".into(),
+                    path: path_str,
+                    risk_tier: RiskTier::Review,
+                    size_bytes: 0,
+                }],
+                mode: models::DeletionMode::PermanentDelete,
+                confirm_token: Some(summary.confirm_token),
+                label: Some("Dangling link test".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(res.succeeded_count, 1);
+        assert_eq!(res.failed_count, 0);
+        assert!(fs::symlink_metadata(&dangling).is_err());
+    }
+
+    #[test]
+    fn is_finder_trash_collision_name_handles_spaces_and_no_extension_edge_cases() {
+        assert!(executor::is_finder_trash_collision_name("doc.pdf", "doc.pdf"));
+        assert!(executor::is_finder_trash_collision_name("doc.pdf", "doc 10.42.11 AM.pdf"));
+        assert!(executor::is_finder_trash_collision_name("README", "README 2"));
+        assert!(!executor::is_finder_trash_collision_name("README", "README_old"));
+        assert!(!executor::is_finder_trash_collision_name("report.txt", "report.txt "));
+        assert!(!executor::is_finder_trash_collision_name("report.txt", "report .txt"));
+        assert!(!executor::is_finder_trash_collision_name("", " 2"));
+    }
+
+    #[test]
+    fn expand_tilde_resolves_home_and_preserves_absolute_paths() {
+        assert_eq!(scanner::expand_tilde("/Applications"), "/Applications");
+        assert_eq!(scanner::expand_tilde("~other"), "~other");
+        if let Some(home) = dirs::home_dir() {
+            assert_eq!(scanner::expand_tilde("~"), home.to_string_lossy());
+            assert_eq!(
+                scanner::expand_tilde("~/Downloads"),
+                home.join("Downloads").to_string_lossy()
+            );
+        }
+    }
 }

@@ -89,7 +89,7 @@ pub fn is_finder_trash_collision_name(original_name: &str, candidate_name: &str)
 fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Option<PathBuf> {
     if let Some(tp) = known_trash {
         let p = PathBuf::from(tp);
-        if p.exists() {
+        if std::fs::symlink_metadata(&p).is_ok() {
             return Some(p);
         }
     }
@@ -97,7 +97,7 @@ fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Op
     let trash_dir = home.join(".Trash");
     let fname = original_path.file_name()?.to_string_lossy().to_string();
     let direct = trash_dir.join(&fname);
-    if direct.exists() {
+    if std::fs::symlink_metadata(&direct).is_ok() {
         return Some(direct);
     }
 
@@ -106,7 +106,7 @@ fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Op
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if is_finder_trash_collision_name(&fname, &name) {
-            if let Ok(m) = entry.metadata() {
+            if let Ok(m) = std::fs::symlink_metadata(entry.path()) {
                 if let Ok(mt) = m.modified() {
                     if best.as_ref().map(|(bt, _)| mt > *bt).unwrap_or(true) {
                         best = Some((mt, entry.path()));
@@ -195,7 +195,7 @@ pub fn execute_cleanup(
                 let trash_dir = dirs::home_dir().map(|h| h.join(".Trash"));
                 let direct_preexisted = trash_dir
                     .as_ref()
-                    .and_then(|td| path.file_name().map(|f| td.join(f).exists()))
+                    .and_then(|td| path.file_name().map(|f| std::fs::symlink_metadata(td.join(f)).is_ok()))
                     .unwrap_or(false);
                 match trash::delete(path) {
                     Ok(()) => {
@@ -203,7 +203,7 @@ pub fn execute_cleanup(
                             trash_dir
                                 .as_ref()
                                 .and_then(|td| path.file_name().map(|f| td.join(f)))
-                                .filter(|p| p.exists())
+                                .filter(|p| std::fs::symlink_metadata(p).is_ok())
                                 .map(|p| p.to_string_lossy().to_string())
                         } else {
                             find_trashed_candidate(path, None)

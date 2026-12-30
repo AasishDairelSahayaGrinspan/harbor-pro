@@ -128,7 +128,7 @@ export function InspectorDrawer({
     return () => {
       cancelled = true;
     };
-  }, [entry]);
+  }, [entry?.path, entry?.isDir, entry?.isSymlink, entry?.sizeIsEstimated, entry?.modifiedMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleComputeHash = async () => {
     if (!entry || hashing) return;
@@ -156,27 +156,48 @@ export function InspectorDrawer({
   const handleCopyHash = async () => {
     if (!blake3Hash) return;
     const reqPath = entry?.path ?? null;
-    await navigator.clipboard?.writeText(blake3Hash).catch(() => {});
-    if (activePathRef.current === reqPath) {
-      setHashCopied(true);
-      window.setTimeout(() => {
-        if (activePathRef.current === reqPath) setHashCopied(false);
-      }, 1800);
+    if (!navigator.clipboard?.writeText) {
+      toast.error("Couldn't copy checksum");
+      return;
     }
-    toast.success("BLAKE3 checksum copied");
+    try {
+      await navigator.clipboard.writeText(blake3Hash);
+      if (activePathRef.current === reqPath) {
+        setHashCopied(true);
+        window.setTimeout(() => {
+          if (activePathRef.current === reqPath) setHashCopied(false);
+        }, 1800);
+      }
+      toast.success("BLAKE3 checksum copied");
+    } catch (err) {
+      toast.error("Couldn't copy checksum", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const handleCopyPath = async () => {
     if (!entry) return;
-    await navigator.clipboard?.writeText(entry.path).catch(() => {});
-    toast.success("Path copied to clipboard");
+    if (!navigator.clipboard?.writeText) {
+      toast.error("Couldn't copy path");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(entry.path);
+      toast.success("Path copied to clipboard");
+    } catch (err) {
+      toast.error("Couldn't copy path", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const handleAddTag = async () => {
-    if (!entry || !newTagName.trim()) return;
+    const trimmed = newTagName.trim();
+    if (!entry || !trimmed) return;
     const next = [
-      ...tags.filter((t) => t.name !== newTagName.trim()),
-      { name: newTagName.trim(), colorIndex: newTagColor },
+      ...tags.filter((t) => t.name.toLowerCase() !== trimmed.toLowerCase()),
+      { name: trimmed, colorIndex: newTagColor },
     ];
     setSavingTag(true);
     try {
@@ -192,9 +213,9 @@ export function InspectorDrawer({
     }
   };
 
-  const handleRemoveTag = async (name: string) => {
+  const handleRemoveTag = async (name: string, colorIndex: number) => {
     if (!entry) return;
-    const next = tags.filter((t) => t.name !== name);
+    const next = tags.filter((t) => !(t.name === name && t.colorIndex === colorIndex));
     try {
       await harborApi.setFinderTags(entry.path, next);
       setTags(next);
@@ -205,9 +226,16 @@ export function InspectorDrawer({
   };
 
   const isApp = entry ? isAppBundleEntry(entry) : false;
+  const lowerPath = entry?.path.toLowerCase() ?? "";
+  const inBin = Boolean(entry && entry.path.includes("/.Trash/"));
   const isUserInstalledApp = Boolean(entry && isApp && isInstalledAppPath(entry.path, homeDir));
   const isInstallableApp = Boolean(
-    entry && isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/"),
+    entry &&
+      isApp &&
+      !isUserInstalledApp &&
+      !inBin &&
+      !lowerPath.startsWith("/system/") &&
+      !lowerPath.startsWith("/library/apple/"),
   );
   const isDiskImage = Boolean(entry && !entry.isDir && isDiskImageExt(entry.extension));
   const isPkg = Boolean(entry && !entry.isDir && isPkgExt(entry.extension));
@@ -584,7 +612,7 @@ export function InspectorDrawer({
                   <AnimatePresence mode="popLayout">
                     {tags.map((t) => (
                       <motion.span
-                        key={t.name}
+                        key={`${t.name}-${t.colorIndex}`}
                         layout
                         initial={{ opacity: 0, scale: 0.85 }}
                         animate={{ opacity: 1, scale: 1 }}
@@ -598,7 +626,7 @@ export function InspectorDrawer({
                         {t.name}
                         <button
                           type="button"
-                          onClick={() => void handleRemoveTag(t.name)}
+                          onClick={() => void handleRemoveTag(t.name, t.colorIndex)}
                           className="cursor-pointer text-foreground-icon-tertiary hover:text-foreground-icon-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                           aria-label={`Remove ${t.name}`}
                         >
@@ -641,6 +669,7 @@ export function InspectorDrawer({
                     type="button"
                     title={c.label}
                     aria-label={`Tag color ${c.label}`}
+                    aria-pressed={newTagColor === c.index}
                     onClick={() => setNewTagColor(c.index)}
                     className={cx(
                       "size-4 cursor-pointer rounded-full transition-transform outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",

@@ -243,7 +243,8 @@ pub fn open_fda_settings() -> Result<(), String> {
 
 #[tauri::command]
 pub fn trigger_quick_look(state: State<'_, AppState>, path: String) -> Result<(), String> {
-    macos::trigger_quick_look(&state.ql_child, &path).map_err(|e| e.to_string())
+    let expanded = scanner::expand_tilde(&path);
+    macos::trigger_quick_look(&state.ql_child, &expanded).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -263,12 +264,14 @@ pub fn open_in_terminal(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn get_finder_tags(path: String) -> Vec<FinderTag> {
-    macos::get_finder_tags(&path)
+    let expanded = scanner::expand_tilde(&path);
+    macos::get_finder_tags(&expanded)
 }
 
 #[tauri::command]
 pub fn set_finder_tags(path: String, tags: Vec<FinderTag>) -> Result<(), String> {
-    macos::set_finder_tags(&path, tags).map_err(|e| e.to_string())
+    let expanded = scanner::expand_tilde(&path);
+    macos::set_finder_tags(&expanded, tags).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -420,7 +423,8 @@ pub fn watch_directory(
     if path.is_empty() || path.starts_with("pier://") || path.starts_with("harbor://") {
         return Ok(());
     }
-    let watch_path = Path::new(&path);
+    let expanded = scanner::expand_tilde(&path);
+    let watch_path = Path::new(&expanded);
     if !watch_path.exists() || !watch_path.is_dir() {
         return Ok(());
     }
@@ -428,7 +432,7 @@ pub fn watch_directory(
     let last_emit = Arc::new(AtomicI64::new(0));
     let app_clone = app.clone();
     let pane_clone = pane_id.clone();
-    let path_clone = path.clone();
+    let path_clone = expanded.clone();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
         if res.is_err() {
             return;

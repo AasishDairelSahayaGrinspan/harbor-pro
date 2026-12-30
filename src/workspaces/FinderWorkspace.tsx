@@ -140,7 +140,7 @@ export function FinderWorkspace({
 
   return (
     <div className="flex h-full min-h-0 flex-1 overflow-hidden bg-background-primary-default">
-      <div className="flex min-h-0 min-w-0 flex-1 divide-x divide-separator-border overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
         <FinderPane
           paneId="left"
           initialPath={storeFinderPath || homeDir}
@@ -166,7 +166,7 @@ export function FinderWorkspace({
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 18 }}
               transition={PANE_SPRING}
-              className="flex min-h-0 min-w-0 flex-1 overflow-hidden"
+              className="flex min-h-0 min-w-0 flex-1 overflow-hidden border-s border-separator-border"
             >
               <FinderPane
                 paneId="right"
@@ -197,6 +197,7 @@ export function FinderWorkspace({
         />
         <DrawerBody className="flex flex-col gap-4">
           <SegmentedControl
+            aria-label="Rename mode"
             selectedKeys={new Set([renameMode])}
             onSelectionChange={(keys) => {
               const first = [...keys][0];
@@ -259,6 +260,7 @@ export function FinderWorkspace({
 
           {renameMode === "case" && (
             <SegmentedControl
+              aria-label="Letter case mode"
               selectedKeys={new Set([caseMode])}
               onSelectionChange={(keys) => {
                 const first = [...keys][0];

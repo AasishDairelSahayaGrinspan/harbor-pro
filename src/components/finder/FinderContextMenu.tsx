@@ -77,9 +77,16 @@ export function FinderContextMenu({
   const isPkg = !entry.isDir && isPkgExt(entry.extension);
   const isArchive = !entry.isDir && isArchiveName(entry.name);
   const isApp = isAppBundleEntry(entry);
+  const inBin = inTrash || entry.path.includes("/.Trash/");
+  const lowerPath = entry.path.toLowerCase();
   const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
-  const isInstallableApp = isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/");
-  const showPutBack = (inTrash || entry.path.includes("/.Trash/")) && !!actions.onPutBack;
+  const isInstallableApp =
+    isApp &&
+    !isUserInstalledApp &&
+    !inBin &&
+    !lowerPath.startsWith("/system/") &&
+    !lowerPath.startsWith("/library/apple/");
+  const showPutBack = inBin && !!actions.onPutBack;
 
   return (
     <ContextMenuTrigger>
@@ -172,19 +179,19 @@ export function FinderContextMenu({
 
         <ContextMenuSeparator />
 
-        <ContextMenuItem id="rename" icon={RiEditLine} shortcut="⌘R" isDisabled={isProtected}>
+        <ContextMenuItem id="rename" icon={RiEditLine} shortcut="⌘R" isDisabled={isProtected || inBin}>
           Rename
         </ContextMenuItem>
-        <ContextMenuItem id="batch-rename" icon={RiEditLine} isDisabled={isProtected}>
+        <ContextMenuItem id="batch-rename" icon={RiEditLine} isDisabled={isProtected || inBin}>
           Batch Rename…
         </ContextMenuItem>
         <ContextMenuItem id="copy" icon={RiFileCopyLine} shortcut="⌘C">
           Copy
         </ContextMenuItem>
-        <ContextMenuItem id="duplicate" icon={RiFileCopy2Line} shortcut="⌘D" isDisabled={isProtected}>
+        <ContextMenuItem id="duplicate" icon={RiFileCopy2Line} shortcut="⌘D" isDisabled={isProtected || inBin}>
           Duplicate
         </ContextMenuItem>
-        <ContextMenuItem id="compress" icon={RiArchiveLine} isDisabled={isProtected}>
+        <ContextMenuItem id="compress" icon={RiArchiveLine} isDisabled={isProtected || inBin}>
           Compress
         </ContextMenuItem>
         {isArchive && (
@@ -234,9 +241,9 @@ export function FinderContextMenu({
           icon={RiDeleteBinLine}
           shortcut="⌘⌫"
           variant="danger"
-          isDisabled={isProtected}
+          isDisabled={isProtected || inBin}
         >
-          {isProtected ? "Protected by Pier" : "Move to Bin"}
+          {isProtected ? "Protected by Pier" : inBin ? "Already in Bin" : "Move to Bin"}
         </ContextMenuItem>
       </ContextMenu>
     </ContextMenuTrigger>
