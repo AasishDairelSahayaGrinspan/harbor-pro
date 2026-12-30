@@ -1,6 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
+  AppInstallInspection,
+  AppInstallRequest,
+  AppInstallResult,
+  AppUninstallInspection,
+  AppUninstallRequest,
+  AppUninstallResult,
   CleanupBatch,
   CleanupExecutionRequest,
   CleanupReport,
@@ -14,6 +20,7 @@ import type {
   FinderListRequest,
   FinderListResponse,
   FinderTag,
+  MountImageResult,
   PagedChildren,
   PermissionStatus,
   RenamePreview,
@@ -225,6 +232,53 @@ export const harborApi = {
       };
     }
     return invoke<FilePreviewPayload>("finder_read_preview", { path });
+  },
+
+  async mountDiskImage(imagePath: string): Promise<MountImageResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("Mounting disk images requires the Harbor Pro desktop app.");
+    }
+    return invoke<MountImageResult>("mount_disk_image", { imagePath });
+  },
+
+  async unmountVolume(mountPoint: string, force = false): Promise<string> {
+    if (!isTauriRuntime()) {
+      throw new Error("Ejecting volumes requires the Harbor Pro desktop app.");
+    }
+    return invoke<string>("unmount_volume", { mountPoint, force });
+  },
+
+  async inspectAppInstaller(path: string): Promise<AppInstallInspection> {
+    if (!isTauriRuntime()) {
+      throw new Error("Inspecting installers requires the Harbor Pro desktop app.");
+    }
+    return invoke<AppInstallInspection>("inspect_app_installer", { path });
+  },
+
+  async installApp(request: AppInstallRequest): Promise<AppInstallResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("Installing apps requires the Harbor Pro desktop app.");
+    }
+    return invoke<AppInstallResult>("install_app", { request });
+  },
+
+  async openPkgInstaller(path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("open_pkg_installer", { path });
+  },
+
+  async inspectAppUninstall(appPath: string): Promise<AppUninstallInspection> {
+    if (!isTauriRuntime()) {
+      throw new Error("Uninstalling apps requires the Harbor Pro desktop app.");
+    }
+    return invoke<AppUninstallInspection>("inspect_app_uninstall", { appPath });
+  },
+
+  async uninstallApp(request: AppUninstallRequest): Promise<AppUninstallResult> {
+    if (!isTauriRuntime()) {
+      throw new Error("Uninstalling apps requires the Harbor Pro desktop app.");
+    }
+    return invoke<AppUninstallResult>("uninstall_app", { request });
   },
 
   async onScanProgress(cb: (ev: ScanProgressEvent) => void): Promise<UnlistenFn> {

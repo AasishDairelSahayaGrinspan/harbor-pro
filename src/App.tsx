@@ -4,7 +4,9 @@ import {
   RiApps2Line,
   RiArrowDownSLine,
   RiComputerLine,
+  RiDiscLine,
   RiDownload2Line,
+  RiEjectLine,
   RiFileCopyLine,
   RiFileTextLine,
   RiFolder3Line,
@@ -24,6 +26,8 @@ import { Spinner } from "@/components/base/spinner/spinner";
 import { Toaster, toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { AppCommandPalette } from "@/components/shell/AppCommandPalette";
+import { AppInstallModal } from "@/components/shell/AppInstallModal";
+import { AppUninstallModal } from "@/components/shell/AppUninstallModal";
 import { InspectorDrawer } from "@/components/shell/InspectorDrawer";
 import { PermanentDeleteModal } from "@/components/shell/PermanentDeleteModal";
 import { DiskMapWorkspace } from "@/workspaces/DiskMapWorkspace";
@@ -35,7 +39,7 @@ import { harborApi, isTauriRuntime } from "@/lib/tauri";
 import { FINDER_TAG_COLORS, formatBytes, formatCount } from "@/lib/format";
 import { AnimatedCount, FAST_TRANSITION, MAC_EASE, MAC_SPRING, PANEL_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
-import type { WorkspaceId } from "@shared/types";
+import type { VolumeInfo, WorkspaceId } from "@shared/types";
 
 const TOOL_TITLES: Record<WorkspaceId, string> = {
   finder: "Finder",
@@ -224,6 +228,56 @@ export default function App() {
     };
   }, [setHomeDir, setPermissions, setScanState, setVolumes]);
 
+  const refreshVolumes = useCallback(async () => {
+    try {
+      const vols = await harborApi.getDiskVolumes();
+      setVolumes(vols);
+    } catch {
+      // Ignore transient volume read errors
+    }
+  }, [setVolumes]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      void refreshVolumes();
+    };
+    window.addEventListener("focus", onFocus);
+    return () => window.removeEventListener("focus", onFocus);
+  }, [refreshVolumes]);
+
+  const handleEjectVolume = useCallback(
+    async (vol: VolumeInfo, force = false) => {
+      try {
+        await harborApi.unmountVolume(vol.mountPoint, force);
+        const curPath = useHarborStore.getState().finderPath;
+        if (curPath === vol.mountPoint || curPath.startsWith(`${vol.mountPoint}/`)) {
+          navigateFinder(homeDir);
+        }
+        await refreshVolumes();
+        bumpFinderRefresh();
+        toast.success(`Ejected ${vol.name}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!force) {
+          toast.error(`Couldn't eject ${vol.name}`, {
+            description: msg,
+            actions: [
+              {
+                label: "Force Eject",
+                onClick: () => {
+                  void handleEjectVolume(vol, true);
+                },
+              },
+            ],
+          });
+        } else {
+          toast.error(`Couldn't force eject ${vol.name}`, { description: msg });
+        }
+      }
+    },
+    [bumpFinderRefresh, homeDir, navigateFinder, refreshVolumes],
+  );
+
   const handleStartScan = useCallback(
     async (target?: string) => {
       const dest = target ?? homeDir;
@@ -234,7 +288,7 @@ export default function App() {
       setScanState({ isScanning: true, isScanPaused: false, scanTarget: dest });
       try {
         const jobId = await harborApi.startScan(dest, {
-          includeHidden: false,
+          includeHidden: true,
           skipCloudUnmaterialized: true,
           followSymlinks: false,
         });
@@ -442,7 +496,11 @@ export default function App() {
                     100,
                     Math.round((v.usedBytes / Math.max(1, v.totalBytes)) * 100),
                   );
-                  const VolIcon = v.isRemovable ? RiUsbLine : RiHardDrive2Line;
+                  const VolIcon = v.isDiskImage
+                    ? RiDiscLine
+                    : v.isRemovable
+                      ? RiUsbLine
+                      : RiHardDrive2Line;
                   return (
                     <div
                       key={v.mountPoint}
@@ -464,18 +522,31 @@ export default function App() {
                           />
                           <span className="truncate">{v.name}</span>
                         </button>
-                        <button
-                          type="button"
-                          title={`Scan ${v.name} in Disk Map`}
-                          onClick={() => {
-                            setWorkspace("disk-map");
-                            void handleStartScan(v.mountPoint);
-                          }}
-                          className="cursor-pointer rounded p-0.5 text-foreground-icon-tertiary opacity-0 transition-opacity group-hover:opacity-100 hover:bg-background-tertiary-hover hover:text-accent-600 focus-visible:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                          aria-label={`Scan ${v.name}`}
-                        >
-                          <RiPieChart2Line className="size-3.5" aria-hidden />
-                        </button>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <button
+                            type="button"
+                            title={`Scan ${v.name} in Disk Map`}
+                            onClick={() => {
+                              setWorkspace("disk-map");
+                              void handleStartScan(v.mountPoint);
+                            }}
+                            className="cursor-pointer rounded p-0.5 text-foreground-icon-tertiary opacity-0 transition-opacity group-hover:opacity-100 hover:bg-background-tertiary-hover hover:text-accent-600 focus-visible:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                            aria-label={`Scan ${v.name}`}
+                          >
+                            <RiPieChart2Line className="size-3.5" aria-hidden />
+                          </button>
+                          {!v.isSystem && (
+                            <button
+                              type="button"
+                              title={`Eject ${v.name} (⌘E)`}
+                              onClick={() => void handleEjectVolume(v)}
+                              className="cursor-pointer rounded p-0.5 text-foreground-icon-tertiary opacity-70 transition-opacity group-hover:opacity-100 hover:bg-background-tertiary-hover hover:text-text-primary focus-visible:opacity-100 outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                              aria-label={`Eject ${v.name}`}
+                            >
+                              <RiEjectLine className="size-3.5" aria-hidden />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       <div className="relative z-10 px-2 pb-1.5">
                         <div className="h-1 w-full overflow-hidden rounded-full bg-background-tertiary-default">
@@ -692,6 +763,31 @@ export default function App() {
       <PermanentDeleteModal
         onExecuted={() => {
           bumpFinderRefresh();
+          if (activeScanId) void hydrateFromScan(activeScanId);
+        }}
+      />
+      <AppInstallModal
+        onRefreshVolumes={() => void refreshVolumes()}
+        onCompleted={(auditBatchId) => {
+          bumpFinderRefresh();
+          void refreshVolumes();
+          if (auditBatchId) {
+            void harborApi.getAuditHistory().then((h) => {
+              setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
+            });
+          }
+          if (activeScanId) void hydrateFromScan(activeScanId);
+        }}
+      />
+      <AppUninstallModal
+        onCompleted={(batchId) => {
+          bumpFinderRefresh();
+          void harborApi.getAuditHistory().then((h) => {
+            setScanState({
+              auditHistory: h,
+              ...(batchId ? { lastTrashBatchId: batchId } : {}),
+            });
+          });
           if (activeScanId) void hydrateFromScan(activeScanId);
         }}
       />

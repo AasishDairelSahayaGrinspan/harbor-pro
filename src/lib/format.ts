@@ -130,3 +130,32 @@ export const FINDER_TAG_COLORS: Array<{
 export function tagColorDotClass(colorIndex: number): string {
   return FINDER_TAG_COLORS.find((c) => c.index === colorIndex)?.dotClass ?? "bg-text-tertiary";
 }
+
+const DISK_IMAGE_EXTS = new Set(["dmg", "iso", "img", "cdr", "sparsebundle", "sparseimage"]);
+
+export function isDiskImageExt(ext: string): boolean {
+  return DISK_IMAGE_EXTS.has(ext.toLowerCase());
+}
+
+export function isPkgExt(ext: string): boolean {
+  const lower = ext.toLowerCase();
+  return lower === "pkg" || lower === "mpkg";
+}
+
+export function isAppBundleEntry(entry: { isDir: boolean; name: string }): boolean {
+  return entry.isDir && entry.name.toLowerCase().endsWith(".app");
+}
+
+export function isInstalledAppPath(path: string, homeDir: string): boolean {
+  const lower = path.toLowerCase();
+  if (!lower.endsWith(".app")) return false;
+  if (lower.startsWith("/system/") || lower.startsWith("/library/apple/")) return false;
+  const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
+  const parent = parentDir(trimmed);
+  if (parent === "/Applications") return true;
+  if (homeDir && homeDir !== "~") {
+    const userApps = `${homeDir.replace(/\/+$/, "")}/Applications`;
+    return parent === userApps;
+  }
+  return parent === "~/Applications";
+}

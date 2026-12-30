@@ -35,7 +35,7 @@ pub enum SmartSelectionStrategy {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ScanOptions {
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub include_hidden: bool,
     #[serde(default = "default_true")]
     pub skip_cloud_unmaterialized: bool,
@@ -47,7 +47,7 @@ pub struct ScanOptions {
 impl Default for ScanOptions {
     fn default() -> Self {
         Self {
-            include_hidden: false,
+            include_hidden: true,
             skip_cloud_unmaterialized: true,
             follow_symlinks: false,
             max_depth: None,
@@ -427,6 +427,8 @@ pub struct VolumeInfo {
     pub used_bytes: u64,
     pub is_removable: bool,
     pub is_system: bool,
+    pub is_disk_image: bool,
+    pub device_identifier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -559,4 +561,106 @@ pub struct RenameResult {
     pub failed_count: usize,
     pub errors: Vec<String>,
     pub preview: RenamePreview,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MountImageResult {
+    pub image_path: String,
+    pub mount_points: Vec<String>,
+    pub primary_mount_point: String,
+    pub device_identifier: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppBundleMeta {
+    pub name: String,
+    pub bundle_filename: String,
+    pub source_path: String,
+    pub bundle_id: Option<String>,
+    pub version: Option<String>,
+    pub min_macos: Option<String>,
+    pub size_bytes: u64,
+    pub existing_install_path: Option<String>,
+    pub existing_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInstallInspection {
+    pub source_path: String,
+    pub source_kind: String,
+    pub mounted_volume_path: Option<String>,
+    pub mounted_by_harbor: bool,
+    pub apps: Vec<AppBundleMeta>,
+    pub pkg_paths: Vec<String>,
+    pub source_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInstallRequest {
+    pub app_source_path: String,
+    pub destination_dir: String,
+    pub replace_existing: bool,
+    pub eject_mount_point: Option<String>,
+    pub trash_installer_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInstallResult {
+    pub installed_path: String,
+    pub app_name: String,
+    pub replaced_previous: bool,
+    pub ejected_volume: bool,
+    pub trashed_installer: bool,
+    pub audit_batch_id: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppLeftoverItem {
+    pub id: String,
+    pub path: String,
+    pub name: String,
+    pub kind: String,
+    pub size_bytes: u64,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUninstallInspection {
+    pub app_path: String,
+    pub app_name: String,
+    pub bundle_id: Option<String>,
+    pub version: Option<String>,
+    pub is_running: bool,
+    pub running_pids: Vec<u32>,
+    pub app_size_bytes: u64,
+    pub leftovers: Vec<AppLeftoverItem>,
+    pub total_reclaimable_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUninstallRequest {
+    pub app_path: String,
+    pub app_name: String,
+    pub leftover_paths: Vec<String>,
+    pub quit_if_running: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUninstallResult {
+    pub batch_id: String,
+    pub app_name: String,
+    pub removed_count: usize,
+    pub failed_count: usize,
+    pub reclaimed_bytes: u64,
+    pub errors: Vec<String>,
 }

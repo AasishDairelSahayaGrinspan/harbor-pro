@@ -9,6 +9,7 @@ import {
   RiCloseLine,
   RiDeleteBinLine,
   RiEditLine,
+  RiEjectLine,
   RiEyeLine,
   RiFileCopy2Line,
   RiFolderAddLine,
@@ -62,6 +63,7 @@ import { harborApi } from "@/lib/tauri";
 import {
   displayFinderPathTitle,
   formatBytes,
+  isDiskImageExt,
   isVirtualFinderPath,
   parentDir,
 } from "@/lib/format";
@@ -120,9 +122,14 @@ export function FinderPane({
   const refreshNonce = useHarborStore((s) => s.finderRefreshNonce);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
   const setInspectorEntry = useHarborStore((s) => s.setInspectorEntry);
+  const setVolumes = useHarborStore((s) => s.setVolumes);
+  const openAppInstall = useHarborStore((s) => s.openAppInstall);
+  const openAppUninstall = useHarborStore((s) => s.openAppUninstall);
   const setScanState = useHarborStore((s) => s.setScanState);
   const commandPaletteOpen = useHarborStore((s) => s.commandPaletteOpen);
   const permanentDeleteOpen = useHarborStore((s) => s.permanentDeleteOpen);
+  const appInstallOpen = useHarborStore((s) => s.appInstallPath !== null);
+  const appUninstallOpen = useHarborStore((s) => s.appUninstallPath !== null);
 
   const [navState, setNavState] = useState<{
     entries: string[];
@@ -537,10 +544,85 @@ export function FinderPane({
     }
   }, [bumpFinderRefresh, homeDir, otherPanePath, selectedEntries]);
 
+  const currentEjectableVolume = useMemo(
+    () =>
+      volumes.find(
+        (v) =>
+          !v.isSystem &&
+          (path === v.mountPoint || path.startsWith(`${v.mountPoint}/`)),
+      ) ?? null,
+    [path, volumes],
+  );
+
+  const handleEjectCurrentVolume = useCallback(
+    async (force = false) => {
+      const vol = currentEjectableVolume;
+      if (!vol) return;
+      try {
+        await harborApi.unmountVolume(vol.mountPoint, force);
+        navigateTo(homeDir);
+        const vols = await harborApi.getDiskVolumes().catch(() => null);
+        if (vols) setVolumes(vols);
+        bumpFinderRefresh();
+        toast.success(`Ejected ${vol.name}`);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!force) {
+          toast.error(`Couldn't eject ${vol.name}`, {
+            description: msg,
+            actions: [
+              {
+                label: "Force Eject",
+                onClick: () => {
+                  void handleEjectCurrentVolume(true);
+                },
+              },
+            ],
+          });
+        } else {
+          toast.error(`Couldn't force eject ${vol.name}`, { description: msg });
+        }
+      }
+    },
+    [bumpFinderRefresh, currentEjectableVolume, homeDir, navigateTo, setVolumes],
+  );
+
+  const handleMountImage = useCallback(
+    async (entry: FinderEntry) => {
+      const loadingToast = toast.info(`Mounting ${entry.name}…`);
+      try {
+        const res = await harborApi.mountDiskImage(entry.path);
+        void loadingToast;
+        const vols = await harborApi.getDiskVolumes().catch(() => null);
+        if (vols) setVolumes(vols);
+        navigateTo(res.primaryMountPoint);
+        toast.success(`Mounted ${entry.name}`, {
+          description: res.primaryMountPoint,
+          actions:
+            entry.extension.toLowerCase() === "dmg"
+              ? [
+                  {
+                    label: "Install App…",
+                    onClick: () => openAppInstall(entry.path),
+                  },
+                ]
+              : undefined,
+        });
+      } catch (err) {
+        void loadingToast;
+        toast.error(`Couldn't mount ${entry.name}`, {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [navigateTo, openAppInstall, setVolumes],
+  );
+
   const itemActions: FinderItemActions = useMemo(
     () => ({
       onOpen: (entry) => {
         if (entry.isDir) navigateTo(entry.path);
+        else if (isDiskImageExt(entry.extension)) void handleMountImage(entry);
         else void harborApi.openWithDefault(entry.path);
       },
       onQuickLook: (entry) => {
@@ -588,14 +670,29 @@ export function FinderPane({
         const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
         void handleTrashEntries(targets);
       },
+      onMountImage: (entry) => {
+        void handleMountImage(entry);
+      },
+      onInstallApp: (entry) => {
+        openAppInstall(entry.path);
+      },
+      onOpenPkgInstaller: (entry) => {
+        openAppInstall(entry.path);
+      },
+      onUninstallApp: (entry) => {
+        openAppUninstall(entry.path);
+      },
     }),
     [
       bumpFinderRefresh,
       handleDuplicateEntries,
+      handleMountImage,
       handleTrashEntries,
       navigateTo,
       onOpenBatchRename,
       onTriggerScan,
+      openAppInstall,
+      openAppUninstall,
       selectedEntries,
       selectedPaths,
       setInspectorEntry,
@@ -605,7 +702,15 @@ export function FinderPane({
 
   // Authentic macOS Finder keyboard shortcuts (active on focused pane)
   useEffect(() => {
-    if (!isActivePane || commandPaletteOpen || permanentDeleteOpen || newFolderOpen || modalRenameEntry) {
+    if (
+      !isActivePane ||
+      commandPaletteOpen ||
+      permanentDeleteOpen ||
+      appInstallOpen ||
+      appUninstallOpen ||
+      newFolderOpen ||
+      modalRenameEntry
+    ) {
       return;
     }
     const onKeyDown = (e: KeyboardEvent) => {
@@ -624,6 +729,11 @@ export function FinderPane({
         if (e.key === "4") { e.preventDefault(); setViewMode("gallery"); return; }
         if (e.key === "[") { e.preventDefault(); goBack(); return; }
         if (e.key === "]") { e.preventDefault(); goForward(); return; }
+        if (e.key.toLowerCase() === "e" && currentEjectableVolume) {
+          e.preventDefault();
+          void handleEjectCurrentVolume();
+          return;
+        }
         if (e.key === "ArrowUp" && canGoUp) { e.preventDefault(); navigateTo(parentDir(path)); return; }
         if (e.key === "ArrowDown" && activeEntry) { e.preventDefault(); itemActions.onOpen(activeEntry); return; }
         if (e.key.toLowerCase() === "o" && activeEntry) { e.preventDefault(); itemActions.onOpen(activeEntry); return; }
@@ -701,12 +811,16 @@ export function FinderPane({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeEntry,
+    appInstallOpen,
+    appUninstallOpen,
     canGoUp,
     commandPaletteOpen,
+    currentEjectableVolume,
     entries,
     goBack,
     goForward,
     handleDuplicateEntries,
+    handleEjectCurrentVolume,
     handleTrashEntries,
     isActivePane,
     isVirtual,
@@ -803,6 +917,18 @@ export function FinderPane({
             <Chip variant="caption" color="neutral">
               {formatBytes(folderKnownTotal)}
             </Chip>
+          )}
+
+          {currentEjectableVolume && (
+            <Button
+              size="xs"
+              variant="secondary"
+              leadingIcon={RiEjectLine}
+              onClick={() => void handleEjectCurrentVolume()}
+              title={`Eject ${currentEjectableVolume.name} (⌘E)`}
+            >
+              Eject
+            </Button>
           )}
         </div>
 
@@ -1279,6 +1405,10 @@ export function FinderPane({
                 onOpen={itemActions.onOpen}
                 onGetInfo={itemActions.onGetInfo}
                 onMoveToTrash={itemActions.onMoveToTrash}
+                onMountImage={itemActions.onMountImage}
+                onInstallApp={itemActions.onInstallApp}
+                onOpenPkgInstaller={itemActions.onOpenPkgInstaller}
+                onUninstallApp={itemActions.onUninstallApp}
               />
             </motion.div>
           )}

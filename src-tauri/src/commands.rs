@@ -1,3 +1,4 @@
+use crate::apps;
 use crate::cleaner::{self, PendingConfirmToken};
 use crate::db::Database;
 use crate::duplicates;
@@ -298,4 +299,73 @@ pub fn finder_duplicate_items(sources: Vec<String>) -> Result<Vec<String>, Strin
 #[tauri::command]
 pub fn finder_read_preview(path: String) -> Result<FilePreviewPayload, String> {
     finder::read_file_preview(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn mount_disk_image(image_path: String) -> Result<MountImageResult, String> {
+    tauri::async_runtime::spawn_blocking(move || macos::mount_disk_image(&image_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn unmount_volume(
+    mount_point: String,
+    force: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        macos::unmount_volume(&mount_point, force.unwrap_or(false))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn inspect_app_installer(path: String) -> Result<AppInstallInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || apps::inspect_app_installer(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn install_app(
+    state: State<'_, AppState>,
+    request: AppInstallRequest,
+) -> Result<AppInstallResult, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || apps::install_app(&db, request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn open_pkg_installer(path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || apps::open_pkg_installer(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn inspect_app_uninstall(app_path: String) -> Result<AppUninstallInspection, String> {
+    tauri::async_runtime::spawn_blocking(move || apps::inspect_app_uninstall(&app_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn uninstall_app(
+    state: State<'_, AppState>,
+    request: AppUninstallRequest,
+) -> Result<AppUninstallResult, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || apps::uninstall_app(&db, request))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }

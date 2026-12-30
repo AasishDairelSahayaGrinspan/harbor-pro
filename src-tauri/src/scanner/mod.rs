@@ -1,4 +1,4 @@
-use crate::cleaner::classify_node_risk;
+use crate::cleaner::classify_node_risk_fast;
 use crate::models::{
     BreadcrumbItem, CategoryBreakdown, FileNodeSummary, PagedChildren, RiskTier,
     ScanCompleteEvent, ScanOptions, ScanPhase, ScanProgressEvent, SortField, TreemapBucket,
@@ -295,7 +295,7 @@ pub fn scan_directory_sync(
         .map(|n| n.to_string_lossy().to_string())
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| root_str.clone());
-    let (root_risk, root_reason) = classify_node_risk(&canonical_root, true, 0);
+    let (root_risk, root_reason) = classify_node_risk_fast(&canonical_root, true, 0, root_meta.st_flags());
 
     nodes.push(FileNode {
         id: 0,
@@ -419,7 +419,7 @@ pub fn scan_directory_sync(
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| path_str.clone());
         let modified_ms = system_time_ms(meta.modified());
-        let (risk_tier, risk_reason) = classify_node_risk(&path, is_dir, logical_size);
+        let (risk_tier, risk_reason) = classify_node_risk_fast(&path, is_dir, logical_size, meta.st_flags());
         let category = categorize_path(&path, is_dir);
 
         let node_id = nodes.len();

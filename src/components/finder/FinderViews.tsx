@@ -688,6 +688,10 @@ export function FinderColumnView({
           onOpen={actions.onOpen}
           onGetInfo={actions.onGetInfo}
           onMoveToTrash={actions.onMoveToTrash}
+          onMountImage={actions.onMountImage}
+          onInstallApp={actions.onInstallApp}
+          onOpenPkgInstaller={actions.onOpenPkgInstaller}
+          onUninstallApp={actions.onUninstallApp}
           className="min-w-[268px] flex-1 border-s-0"
         />
       </div>
@@ -841,6 +845,10 @@ export function FinderGalleryView({
         onOpen={actions.onOpen}
         onGetInfo={actions.onGetInfo}
         onMoveToTrash={actions.onMoveToTrash}
+        onMountImage={actions.onMountImage}
+        onInstallApp={actions.onInstallApp}
+        onOpenPkgInstaller={actions.onOpenPkgInstaller}
+        onUninstallApp={actions.onUninstallApp}
       />
     </div>
   );

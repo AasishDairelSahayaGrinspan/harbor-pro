@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::macos::fs::MetadataExt;
 use std::path::Path;
 use std::process::Command;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
 
@@ -23,6 +23,18 @@ pub struct PendingConfirmToken {
     pub token: String,
     pub expires_at_ms: i64,
     pub allowed_paths: HashSet<String>,
+}
+
+fn home_dir_lower() -> Option<&'static str> {
+    static HOME: OnceLock<Option<String>> = OnceLock::new();
+    HOME.get_or_init(|| {
+        dirs::home_dir().map(|h| {
+            h.to_string_lossy()
+                .trim_end_matches('/')
+                .to_ascii_lowercase()
+        })
+    })
+    .as_deref()
 }
 
 fn check_protected_string(path: &Path) -> Option<String> {
@@ -40,11 +52,7 @@ fn check_protected_string(path: &Path) -> Option<String> {
     ) {
         return Some(format!("Protected macOS root directory ({})", trimmed));
     }
-    if let Some(home) = dirs::home_dir() {
-        let home_l = home
-            .to_string_lossy()
-            .trim_end_matches('/')
-            .to_ascii_lowercase();
+    if let Some(home_l) = home_dir_lower() {
         if lower == home_l {
             return Some("Home directory root is protected".into());
         }
@@ -105,10 +113,7 @@ pub fn is_protected_path(path: &Path) -> Option<String> {
     None
 }
 
-pub fn classify_node_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTier, Option<String>) {
-    if let Some(reason) = is_protected_path(path) {
-        return (RiskTier::Protected, Some(reason));
-    }
+fn classify_non_protected_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTier, Option<String>) {
     let s = path.to_string_lossy();
     let lower = s.to_ascii_lowercase();
     let name = path
@@ -125,8 +130,11 @@ pub fn classify_node_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTi
     if lower.contains("/xcode/deriveddata/") || name == "deriveddata" {
         return (RiskTier::Safe, Some("Xcode DerivedData build cache".into()));
     }
-    if lower.contains("/coresimulator/caches") || lower.contains("/coresimulator/devices") {
-        return (RiskTier::Safe, Some("Xcode Simulator cache".into()));
+    if lower.contains("/coresimulator/caches")
+        || lower.contains("/coresimulator/devices")
+        || lower.contains("/xcode/ios devicesupport")
+    {
+        return (RiskTier::Safe, Some("Xcode Simulator or device cache".into()));
     }
     if name == "node_modules" && is_dir {
         return (RiskTier::Safe, Some("Node.js dependencies (reinstallable)".into()));
@@ -141,9 +149,14 @@ pub fn classify_node_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTi
         return (RiskTier::Safe, Some("Regenerable build/environment cache".into()));
     }
     if lower.contains("/.npm/_cacache")
+        || lower.contains("/.cargo/registry/cache")
+        || lower.contains("/.cargo/registry/src")
+        || lower.contains("/.yarn/cache")
+        || lower.contains("/.pnpm-store")
         || lower.contains("/library/caches/homebrew")
         || lower.contains("/library/caches/pnpm")
         || lower.contains("/library/caches/yarn")
+        || lower.contains("/library/caches/pip")
     {
         return (RiskTier::Safe, Some("Package manager download cache".into()));
     }
@@ -171,6 +184,30 @@ pub fn classify_node_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTi
         return (RiskTier::Review, Some("Item inside Downloads".into()));
     }
     (RiskTier::Review, None)
+}
+
+pub fn classify_node_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTier, Option<String>) {
+    if let Some(reason) = is_protected_path(path) {
+        return (RiskTier::Protected, Some(reason));
+    }
+    classify_non_protected_risk(path, is_dir, size_bytes)
+}
+
+/// Fast path for disk scanning: reuses already-fetched `st_flags` and skips per-file `canonicalize`/`symlink_metadata`.
+/// Deletion and rename guards must continue using `is_protected_path`.
+pub fn classify_node_risk_fast(
+    path: &Path,
+    is_dir: bool,
+    size_bytes: u64,
+    st_flags: u32,
+) -> (RiskTier, Option<String>) {
+    if let Some(reason) = check_protected_string(path) {
+        return (RiskTier::Protected, Some(reason));
+    }
+    if (st_flags & UF_RESTRICTED) != 0 {
+        return (RiskTier::Protected, Some("SIP-restricted (UF_RESTRICTED) item".into()));
+    }
+    classify_non_protected_risk(path, is_dir, size_bytes)
 }
 
 fn age_days_from_ms(modified_ms: i64, now_ms: i64) -> u64 {
@@ -290,7 +327,7 @@ pub fn run_cleanup_classifier(
 
         if node.is_dir
             && ((name_l == "target" && p.parent().map(|pr| pr.join("Cargo.toml").exists()).unwrap_or(false))
-                || matches!(name_l.as_str(), ".next" | ".gradle" | ".venv" | "deriveddata"))
+                || matches!(name_l.as_str(), ".next" | ".gradle" | ".venv" | "__pycache__" | "deriveddata"))
             && size > 0
         {
             let cat = if name_l == "deriveddata" {
@@ -320,15 +357,47 @@ pub fn run_cleanup_classifier(
             continue;
         }
 
+        let parent_lower = p
+            .parent()
+            .map(|pr| pr.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default();
+        if node.is_dir
+            && size > 0
+            && (lower.ends_with("/coresimulator/caches")
+                || parent_lower.ends_with("/coresimulator/devices")
+                || parent_lower.ends_with("/xcode/ios devicesupport"))
+        {
+            groups_map.entry("xcode-derived").or_default().push(CleanupItem {
+                id: Uuid::new_v4().to_string(),
+                path: node.path.clone(),
+                name: node.name.clone(),
+                category: "xcode-derived".into(),
+                risk_tier: RiskTier::Safe,
+                reason: "Xcode Simulator or device cache".into(),
+                logical_size: node.logical_size,
+                allocated_size: node.allocated_size,
+                file_count: node.file_count,
+                modified_ms: node.modified_ms,
+                age_days: age,
+                auto_selected: true,
+                source_hint: None,
+            });
+            continue;
+        }
+
         let is_cache_child = lower.contains("/library/caches/")
-            && p.parent()
-                .map(|pr| pr.to_string_lossy().to_ascii_lowercase().ends_with("/library/caches"))
-                .unwrap_or(false);
+            && parent_lower.ends_with("/library/caches");
         if (is_cache_child
             || (node.is_dir
                 && (lower.ends_with("/.npm/_cacache")
+                    || lower.ends_with("/.cargo/registry/cache")
+                    || lower.ends_with("/.cargo/registry/src")
+                    || lower.ends_with("/.yarn/cache")
+                    || lower.ends_with("/.pnpm-store")
                     || lower.ends_with("/library/caches/homebrew")
-                    || lower.ends_with("/library/caches/pnpm"))))
+                    || lower.ends_with("/library/caches/pnpm")
+                    || lower.ends_with("/library/caches/yarn")
+                    || lower.ends_with("/library/caches/pip"))))
             && size > 0
         {
             groups_map.entry("caches").or_default().push(CleanupItem {

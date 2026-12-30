@@ -60,6 +60,8 @@ interface HarborState {
     riskTier: "safe" | "review" | "protected";
     sizeBytes: number;
   }>;
+  appInstallPath: string | null;
+  appUninstallPath: string | null;
 
   setWorkspace: (w: WorkspaceId) => void;
   setHomeDir: (dir: string) => void;
@@ -86,6 +88,10 @@ interface HarborState {
     items: Array<{ id: string; path: string; riskTier: "safe" | "review" | "protected"; sizeBytes: number }>,
   ) => void;
   closePermanentDelete: () => void;
+  openAppInstall: (path: string) => void;
+  closeAppInstall: () => void;
+  openAppUninstall: (path: string) => void;
+  closeAppUninstall: () => void;
 }
 
 export const useHarborStore = create<HarborState>((set) => ({
@@ -128,6 +134,8 @@ export const useHarborStore = create<HarborState>((set) => ({
   permanentDeleteOpen: false,
   permanentDeleteSummary: null,
   permanentDeletePayload: [],
+  appInstallPath: null,
+  appUninstallPath: null,
 
   setWorkspace: (w) => set({ workspace: w }),
   setHomeDir: (dir) =>
@@ -184,4 +192,8 @@ export const useHarborStore = create<HarborState>((set) => ({
       permanentDeleteSummary: null,
       permanentDeletePayload: [],
     }),
+  openAppInstall: (path) => set({ appInstallPath: path }),
+  closeAppInstall: () => set({ appInstallPath: null }),
+  openAppUninstall: (path) => set({ appUninstallPath: path }),
+  closeAppUninstall: () => set({ appUninstallPath: null }),
 }));

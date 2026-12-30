@@ -1,3 +1,4 @@
+pub mod apps;
 pub mod cleaner;
 pub mod commands;
 pub mod db;
@@ -48,6 +49,13 @@ pub fn run() {
             commands::finder_rename_item,
             commands::finder_duplicate_items,
             commands::finder_read_preview,
+            commands::mount_disk_image,
+            commands::unmount_volume,
+            commands::inspect_app_installer,
+            commands::install_app,
+            commands::open_pkg_installer,
+            commands::inspect_app_uninstall,
+            commands::uninstall_app,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Harbor Pro");
@@ -279,5 +287,171 @@ mod tests {
             summary.total_logical_bytes >= 20_000,
             "Directory size should reflect contents, not inode size"
         );
+    }
+
+    #[test]
+    fn classify_node_risk_fast_matches_protected_and_sip_flag() {
+        const UF_RESTRICTED: u32 = 0x0008_0000;
+
+        let (sys_tier, _) =
+            cleaner::classify_node_risk_fast(Path::new("/System/Library/CoreServices"), true, 0, 0);
+        assert_eq!(sys_tier, RiskTier::Protected);
+
+        let (kc_tier, _) = cleaner::classify_node_risk_fast(
+            Path::new("/Users/me/Library/Keychains/login.keychain-db"),
+            false,
+            100,
+            0,
+        );
+        assert_eq!(kc_tier, RiskTier::Protected);
+
+        let (app_tier, _) =
+            cleaner::classify_node_risk_fast(Path::new("/Applications/Demo.app"), true, 0, 0);
+        assert_eq!(app_tier, RiskTier::Protected);
+
+        let (git_tier, _) = cleaner::classify_node_risk_fast(
+            Path::new("/Users/me/project/.git/HEAD"),
+            false,
+            40,
+            0,
+        );
+        assert_eq!(git_tier, RiskTier::Protected);
+
+        let (sip_tier, sip_reason) = cleaner::classify_node_risk_fast(
+            Path::new("/Users/me/restricted_file"),
+            false,
+            12,
+            UF_RESTRICTED,
+        );
+        assert_eq!(sip_tier, RiskTier::Protected);
+        assert!(sip_reason.unwrap_or_default().contains("UF_RESTRICTED"));
+
+        let (cache_tier, _) = cleaner::classify_node_risk_fast(
+            Path::new("/Users/me/Library/Caches/com.example.demo"),
+            true,
+            0,
+            0,
+        );
+        assert_eq!(cache_tier, RiskTier::Safe);
+    }
+
+    #[test]
+    fn scanner_default_includes_hidden_dev_caches_while_protecting_git() {
+        let dir = TempDir::new().unwrap();
+        let next_dir = dir.path().join(".next");
+        let venv_dir = dir.path().join(".venv");
+        let git_dir = dir.path().join(".git");
+        fs::create_dir(&next_dir).unwrap();
+        fs::create_dir(&venv_dir).unwrap();
+        fs::create_dir(&git_dir).unwrap();
+        fs::write(next_dir.join("cache.bin"), vec![1u8; 2048]).unwrap();
+        fs::write(venv_dir.join("lib.bin"), vec![2u8; 4096]).unwrap();
+        fs::write(git_dir.join("HEAD"), b"ref: refs/heads/main\n").unwrap();
+
+        let opts = ScanOptions::default();
+        assert!(opts.include_hidden, "ScanOptions::default() should include hidden entries");
+
+        let idx = scanner::scan_directory_sync(
+            "hidden-scan".into(),
+            dir.path().to_path_buf(),
+            &opts,
+            None,
+            None,
+        )
+        .unwrap();
+
+        let next_node = idx.nodes.iter().find(|n| n.name == ".next").expect(".next should be scanned");
+        let venv_node = idx.nodes.iter().find(|n| n.name == ".venv").expect(".venv should be scanned");
+        let git_node = idx.nodes.iter().find(|n| n.name == ".git").expect(".git should be seen");
+
+        assert_eq!(next_node.risk_tier, RiskTier::Safe);
+        assert_eq!(venv_node.risk_tier, RiskTier::Safe);
+        assert_eq!(git_node.risk_tier, RiskTier::Protected);
+    }
+
+    #[test]
+    fn hdiutil_attach_plist_parses_with_eula_preamble() {
+        let sample = concat!(
+            "Software License Agreement\n",
+            "By mounting this image you agree to the terms.\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+            "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" ",
+            "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n",
+            "<plist version=\"1.0\">\n",
+            "<dict>\n",
+            "  <key>system-entities</key>\n",
+            "  <array>\n",
+            "    <dict>\n",
+            "      <key>dev-entry</key><string>/dev/disk4</string>\n",
+            "    </dict>\n",
+            "    <dict>\n",
+            "      <key>dev-entry</key><string>/dev/disk4s1</string>\n",
+            "      <key>mount-point</key><string>/Volumes/Harbor Installer</string>\n",
+            "    </dict>\n",
+            "  </array>\n",
+            "</dict>\n",
+            "</plist>\n"
+        );
+
+        let (mount_points, dev_id) = macos::parse_hdiutil_attach_plist(sample.as_bytes()).unwrap();
+        assert_eq!(mount_points, vec!["/Volumes/Harbor Installer".to_string()]);
+        assert_eq!(dev_id.as_deref(), Some("/dev/disk4"));
+    }
+
+    #[test]
+    fn app_bundle_metadata_and_leftover_discovery_work() {
+        let tmp = TempDir::new().unwrap();
+        let app_dir = tmp.path().join("Demo.app");
+        let contents = app_dir.join("Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<plist version=\"1.0\"><dict>\n",
+                "  <key>CFBundleDisplayName</key><string>Demo</string>\n",
+                "  <key>CFBundleIdentifier</key><string>com.example.demo</string>\n",
+                "  <key>CFBundleShortVersionString</key><string>2.4.1</string>\n",
+                "  <key>LSMinimumSystemVersion</key><string>13.0</string>\n",
+                "</dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        fs::write(contents.join("binary.bin"), vec![b'a'; 1024]).unwrap();
+
+        let meta = apps::read_app_bundle_meta(&app_dir).unwrap();
+        assert_eq!(meta.name, "Demo");
+        assert_eq!(meta.bundle_id.as_deref(), Some("com.example.demo"));
+        assert_eq!(meta.version.as_deref(), Some("2.4.1"));
+        assert_eq!(meta.min_macos.as_deref(), Some("13.0"));
+        assert!(meta.size_bytes >= 1024);
+
+        let lib = tmp.path().join("Library");
+        let app_sup = lib.join("Application Support/Demo");
+        let cache_match = lib.join("Caches/com.example.demo");
+        let cache_other = lib.join("Caches/com.other.app");
+        let prefs = lib.join("Preferences");
+        let saved = lib.join("Saved Application State/com.example.demo.savedState");
+        fs::create_dir_all(&app_sup).unwrap();
+        fs::create_dir_all(&cache_match).unwrap();
+        fs::create_dir_all(&cache_other).unwrap();
+        fs::create_dir_all(&prefs).unwrap();
+        fs::create_dir_all(&saved).unwrap();
+        fs::write(app_sup.join("data.db"), vec![1u8; 512]).unwrap();
+        fs::write(cache_match.join("c.dat"), vec![2u8; 256]).unwrap();
+        fs::write(cache_other.join("c.dat"), vec![3u8; 256]).unwrap();
+        fs::write(prefs.join("com.example.demo.plist"), b"plist").unwrap();
+        fs::write(prefs.join("com.other.app.plist"), b"other").unwrap();
+
+        let leftovers = apps::find_app_leftovers(&lib, "Demo", Some("com.example.demo"));
+        let names: Vec<&str> = leftovers.iter().map(|i| i.name.as_str()).collect();
+        assert!(names.contains(&"Demo"));
+        assert!(names.contains(&"com.example.demo"));
+        assert!(names.contains(&"com.example.demo.plist"));
+        assert!(names.contains(&"com.example.demo.savedState"));
+        assert!(!names.contains(&"com.other.app"));
+        assert!(!names.contains(&"com.other.app.plist"));
+
+        assert!(apps::is_uninstallable_app(Path::new("/System/Applications/Safari.app")).is_err());
     }
 }

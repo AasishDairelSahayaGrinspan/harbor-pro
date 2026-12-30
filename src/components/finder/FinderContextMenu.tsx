@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import {
   RiDeleteBinLine,
+  RiDiscLine,
+  RiDownload2Line,
   RiEditLine,
   RiEyeLine,
   RiFileCopy2Line,
@@ -19,7 +21,14 @@ import {
   ContextMenuSubmenu,
   ContextMenuTrigger,
 } from "@/components/base/context-menu/context-menu";
-import { FINDER_TAG_COLORS } from "@/lib/format";
+import { useHarborStore } from "@/store/useHarborStore";
+import {
+  FINDER_TAG_COLORS,
+  isAppBundleEntry,
+  isDiskImageExt,
+  isInstalledAppPath,
+  isPkgExt,
+} from "@/lib/format";
 import { cx } from "@/utils/cx";
 import type { FinderEntry } from "@shared/types";
 
@@ -36,6 +45,10 @@ export interface FinderItemActions {
   onOpenTerminal: (entry: FinderEntry) => void;
   onRevealInFinder: (entry: FinderEntry) => void;
   onMoveToTrash: (entry: FinderEntry) => void;
+  onMountImage: (entry: FinderEntry) => void;
+  onInstallApp: (entry: FinderEntry) => void;
+  onOpenPkgInstaller: (entry: FinderEntry) => void;
+  onUninstallApp: (entry: FinderEntry) => void;
 }
 
 export function FinderContextMenu({
@@ -47,7 +60,13 @@ export function FinderContextMenu({
   actions: FinderItemActions;
   children: ReactNode;
 }) {
+  const homeDir = useHarborStore((s) => s.homeDir);
   const isProtected = entry.riskTier === "protected";
+  const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
+  const isPkg = !entry.isDir && isPkgExt(entry.extension);
+  const isApp = isAppBundleEntry(entry);
+  const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
+  const isInstallableApp = isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/");
 
   return (
     <ContextMenuTrigger>
@@ -59,6 +78,10 @@ export function FinderContextMenu({
           if (k === "open") actions.onOpen(entry);
           else if (k === "quick-look") actions.onQuickLook(entry);
           else if (k === "get-info") actions.onGetInfo(entry);
+          else if (k === "mount-image") actions.onMountImage(entry);
+          else if (k === "install-app") actions.onInstallApp(entry);
+          else if (k === "install-pkg") actions.onOpenPkgInstaller(entry);
+          else if (k === "uninstall-app") actions.onUninstallApp(entry);
           else if (k === "rename") actions.onRename(entry);
           else if (k === "batch-rename") actions.onBatchRename(entry);
           else if (k === "duplicate") actions.onDuplicate(entry);
@@ -83,6 +106,37 @@ export function FinderContextMenu({
         <ContextMenuItem id="get-info" icon={RiInformationLine} shortcut="⌘I">
           Get Info
         </ContextMenuItem>
+
+        {(isDiskImage || isPkg || isInstallableApp || isUserInstalledApp) && (
+          <>
+            <ContextMenuSeparator />
+            {isDiskImage && (
+              <>
+                <ContextMenuItem id="mount-image" icon={RiDiscLine}>
+                  Mount Image
+                </ContextMenuItem>
+                <ContextMenuItem id="install-app" icon={RiDownload2Line}>
+                  Install App from Image…
+                </ContextMenuItem>
+              </>
+            )}
+            {isPkg && (
+              <ContextMenuItem id="install-pkg" icon={RiDownload2Line}>
+                Open macOS Installer…
+              </ContextMenuItem>
+            )}
+            {isInstallableApp && (
+              <ContextMenuItem id="install-app" icon={RiDownload2Line}>
+                Install to Applications…
+              </ContextMenuItem>
+            )}
+            {isUserInstalledApp && (
+              <ContextMenuItem id="uninstall-app" icon={RiDeleteBinLine} variant="danger">
+                Uninstall App…
+              </ContextMenuItem>
+            )}
+          </>
+        )}
 
         <ContextMenuSeparator />
 

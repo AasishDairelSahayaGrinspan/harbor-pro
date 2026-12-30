@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   RiDeleteBinLine,
+  RiDiscLine,
+  RiDownload2Line,
   RiEyeLine,
   RiFolderOpenLine,
   RiInformationLine,
@@ -12,10 +14,15 @@ import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { FinderFileIcon } from "@/components/finder/FinderFileIcon";
+import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
 import {
   formatBytes,
   formatFinderDate,
+  isAppBundleEntry,
+  isDiskImageExt,
+  isInstalledAppPath,
+  isPkgExt,
   tagColorDotClass,
 } from "@/lib/format";
 import { FAST_TRANSITION } from "@/lib/motion";
@@ -30,6 +37,10 @@ interface FinderPreviewPaneProps {
   onOpen: (entry: FinderEntry) => void;
   onGetInfo: (entry: FinderEntry) => void;
   onMoveToTrash: (entry: FinderEntry) => void;
+  onMountImage?: (entry: FinderEntry) => void;
+  onInstallApp?: (entry: FinderEntry) => void;
+  onOpenPkgInstaller?: (entry: FinderEntry) => void;
+  onUninstallApp?: (entry: FinderEntry) => void;
   className?: string;
 }
 
@@ -41,8 +52,13 @@ export function FinderPreviewPane({
   onOpen,
   onGetInfo,
   onMoveToTrash,
+  onMountImage,
+  onInstallApp,
+  onOpenPkgInstaller,
+  onUninstallApp,
   className,
 }: FinderPreviewPaneProps) {
+  const homeDir = useHarborStore((s) => s.homeDir);
   const fade = useScrollFade();
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
 
@@ -90,6 +106,11 @@ export function FinderPreviewPane({
 
   const primarySize = entry.allocatedSize || entry.size;
   const isProtected = entry.riskTier === "protected";
+  const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
+  const isPkg = !entry.isDir && isPkgExt(entry.extension);
+  const isApp = isAppBundleEntry(entry);
+  const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
+  const isInstallableApp = isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/");
 
   return (
     <aside
@@ -243,6 +264,52 @@ export function FinderPreviewPane({
 
       {/* macOS Finder Quick Actions Bar */}
       <div className="grid grid-cols-2 gap-1.5 border-t border-separator-border bg-background-secondary-default/50 p-3">
+        {isDiskImage && (
+          <>
+            {onMountImage && (
+              <Button
+                size="xs"
+                variant="secondary"
+                leadingIcon={RiDiscLine}
+                onClick={() => onMountImage(entry)}
+              >
+                Mount
+              </Button>
+            )}
+            {onInstallApp && (
+              <Button
+                size="xs"
+                variant="primary"
+                leadingIcon={RiDownload2Line}
+                onClick={() => onInstallApp(entry)}
+              >
+                Install…
+              </Button>
+            )}
+          </>
+        )}
+        {isPkg && onOpenPkgInstaller && (
+          <Button
+            size="xs"
+            variant="primary"
+            leadingIcon={RiDownload2Line}
+            className="col-span-2"
+            onClick={() => onOpenPkgInstaller(entry)}
+          >
+            Install…
+          </Button>
+        )}
+        {isInstallableApp && onInstallApp && (
+          <Button
+            size="xs"
+            variant="primary"
+            leadingIcon={RiDownload2Line}
+            className="col-span-2"
+            onClick={() => onInstallApp(entry)}
+          >
+            Install…
+          </Button>
+        )}
         <Button
           size="xs"
           variant="secondary"
@@ -267,15 +334,26 @@ export function FinderPreviewPane({
         >
           Get Info
         </Button>
-        <Button
-          size="xs"
-          variant="secondary"
-          leadingIcon={RiDeleteBinLine}
-          disabled={isProtected}
-          onClick={() => onMoveToTrash(entry)}
-        >
-          Trash
-        </Button>
+        {isUserInstalledApp && onUninstallApp ? (
+          <Button
+            size="xs"
+            variant="danger"
+            leadingIcon={RiDeleteBinLine}
+            onClick={() => onUninstallApp(entry)}
+          >
+            Uninstall…
+          </Button>
+        ) : (
+          <Button
+            size="xs"
+            variant="secondary"
+            leadingIcon={RiDeleteBinLine}
+            disabled={isProtected}
+            onClick={() => onMoveToTrash(entry)}
+          >
+            Trash
+          </Button>
+        )}
       </div>
     </aside>
   );

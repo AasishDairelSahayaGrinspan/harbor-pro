@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   RiDatabase2Line,
@@ -113,8 +113,12 @@ export function DiskMapWorkspace({
   const setScanState = useHarborStore((s) => s.setScanState);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
 
-  const [hovered, setHovered] = useState<TreemapBucket | null>(null);
+  const [inspectedBucket, setInspectedBucket] = useState<TreemapBucket | null>(null);
   const fade = useScrollFade();
+
+  useEffect(() => {
+    setInspectedBucket(null);
+  }, [treemap?.root.id]);
 
   const targetOptions = useMemo(() => {
     const opts: Array<{ id: string; label: string }> = [
@@ -357,9 +361,10 @@ export function DiskMapWorkspace({
                           animate={{ opacity: 1 }}
                           transition={{ duration: 0.16, delay: Math.min(idx * 0.012, 0.18), ease: MAC_EASE }}
                           whileTap={{ scale: 0.985 }}
-                          onMouseEnter={() => setHovered(b)}
-                          onMouseLeave={() => setHovered(null)}
+                          onMouseEnter={() => setInspectedBucket(b)}
+                          onFocus={() => setInspectedBucket(b)}
                           onClick={() => {
+                            setInspectedBucket(b);
                             if (b.isDir && !b.isOtherBucket) {
                               onDrillDown(b.nodeId);
                             } else if (!b.isOtherBucket) {
@@ -375,6 +380,9 @@ export function DiskMapWorkspace({
                           className={cx(
                             "absolute flex cursor-pointer flex-col justify-between overflow-hidden border p-2.5 text-start transition-colors duration-150 outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                             tileStyle(b.riskTier, b.isOtherBucket),
+                            inspectedBucket?.nodeId === b.nodeId &&
+                              inspectedBucket?.path === b.path &&
+                              "z-10 ring-1 ring-inset ring-border-focus-ring",
                           )}
                         >
                           {showLabel && (
@@ -429,27 +437,27 @@ export function DiskMapWorkspace({
               </AnimatePresence>
             </div>
 
-            {/* Hover detail footer */}
+            {/* Hover / pinned detail footer */}
             <div className="mt-3 flex min-h-8 flex-wrap items-center justify-between gap-2 border-t border-separator-border pt-3 text-body-2-regular">
-              {hovered ? (
+              {inspectedBucket ? (
                 <>
                   <div className="flex min-w-0 items-center gap-2">
-                    <span className="font-medium text-text-primary">{hovered.name}</span>
+                    <span className="font-medium text-text-primary">{inspectedBucket.name}</span>
                     <span dir="ltr" className="truncate font-mono text-caption-1-regular text-text-tertiary">
-                      {hovered.path}
+                      {inspectedBucket.path}
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="font-mono text-caption-1-medium text-text-secondary tabular-nums">
-                      {formatBytes(hovered.allocatedSize)} allocated · {formatCount(hovered.fileCount)} files
+                      {formatBytes(inspectedBucket.allocatedSize)} allocated · {formatCount(inspectedBucket.fileCount)} files
                     </span>
-                    {!hovered.isOtherBucket && (
+                    {!inspectedBucket.isOtherBucket && (
                       <>
                         <Button
                           variant="ghost"
                           size="xs"
                           leadingIcon={RiEyeLine}
-                          onClick={() => void harborApi.triggerQuickLook(hovered.path)}
+                          onClick={() => void harborApi.triggerQuickLook(inspectedBucket.path)}
                         >
                           Quick Look
                         </Button>
@@ -458,7 +466,11 @@ export function DiskMapWorkspace({
                           size="xs"
                           leadingIcon={RiFolderOpenLine}
                           onClick={() =>
-                            navigateFinder(hovered.isDir ? hovered.path : parentDir(hovered.path))
+                            navigateFinder(
+                              inspectedBucket.isDir
+                                ? inspectedBucket.path
+                                : parentDir(inspectedBucket.path),
+                            )
                           }
                         >
                           Open in Finder
@@ -469,7 +481,7 @@ export function DiskMapWorkspace({
                 </>
               ) : (
                 <span className="text-caption-1-regular text-text-tertiary">
-                  Hover any tile for exact APFS allocated size. Click a folder to zoom in.
+                  Hover or focus any tile for exact APFS allocated size and quick actions. Click a folder to zoom in.
                 </span>
               )}
             </div>

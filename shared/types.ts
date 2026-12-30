@@ -315,6 +315,8 @@ export interface VolumeInfo {
   usedBytes: number;
   isRemovable: boolean;
   isSystem: boolean;
+  isDiskImage: boolean;
+  deviceIdentifier?: string | null;
 }
 
 export interface FinderTag {
@@ -429,4 +431,88 @@ export interface RenameResult {
   failedCount: number;
   errors: string[];
   preview: RenamePreview;
+}
+
+export interface MountImageResult {
+  imagePath: string;
+  mountPoints: string[];
+  primaryMountPoint: string;
+  deviceIdentifier?: string | null;
+}
+
+export interface AppBundleMeta {
+  name: string;
+  bundleFilename: string;
+  sourcePath: string;
+  bundleId?: string | null;
+  version?: string | null;
+  minMacos?: string | null;
+  sizeBytes: number;
+  existingInstallPath?: string | null;
+  existingVersion?: string | null;
+}
+
+export interface AppInstallInspection {
+  sourcePath: string;
+  sourceKind: "dmg" | "app" | "pkg";
+  mountedVolumePath?: string | null;
+  mountedByHarbor: boolean;
+  apps: AppBundleMeta[];
+  pkgPaths: string[];
+  sourceSizeBytes: number;
+}
+
+export interface AppInstallRequest {
+  appSourcePath: string;
+  destinationDir: string;
+  replaceExisting: boolean;
+  ejectMountPoint?: string | null;
+  trashInstallerPath?: string | null;
+}
+
+export interface AppInstallResult {
+  installedPath: string;
+  appName: string;
+  replacedPrevious: boolean;
+  ejectedVolume: boolean;
+  trashedInstaller: boolean;
+  auditBatchId?: string | null;
+  warnings: string[];
+}
+
+export interface AppLeftoverItem {
+  id: string;
+  path: string;
+  name: string;
+  kind: string;
+  sizeBytes: number;
+  selected: boolean;
+}
+
+export interface AppUninstallInspection {
+  appPath: string;
+  appName: string;
+  bundleId?: string | null;
+  version?: string | null;
+  isRunning: boolean;
+  runningPids: number[];
+  appSizeBytes: number;
+  leftovers: AppLeftoverItem[];
+  totalReclaimableBytes: number;
+}
+
+export interface AppUninstallRequest {
+  appPath: string;
+  appName: string;
+  leftoverPaths: string[];
+  quitIfRunning: boolean;
+}
+
+export interface AppUninstallResult {
+  batchId: string;
+  appName: string;
+  removedCount: number;
+  failedCount: number;
+  reclaimedBytes: number;
+  errors: string[];
 }
