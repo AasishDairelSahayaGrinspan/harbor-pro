@@ -277,7 +277,7 @@ export function FinderListView({
                           <span className="flex shrink-0 items-center gap-1">
                             {entry.tags.map((t) => (
                               <span
-                                key={t.name}
+                                key={`${t.name}-${t.colorIndex}`}
                                 title={t.name}
                                 className={cx(
                                   "size-2 rounded-full ring-1",
@@ -517,7 +517,7 @@ export function FinderIconView({
                           <div className="flex items-center justify-center gap-1">
                             {entry.tags.map((t) => (
                               <span
-                                key={t.name}
+                                key={`${t.name}-${t.colorIndex}`}
                                 title={t.name}
                                 className={cx("size-2 rounded-full", tagColorDotClass(t.colorIndex))}
                               />
@@ -642,7 +642,7 @@ function MillerColumnPanel({
                   <span className="min-w-0 flex-1 truncate">{entry.name}</span>
                   {entry.tags.slice(0, 2).map((t) => (
                     <span
-                      key={t.name}
+                      key={`${t.name}-${t.colorIndex}`}
                       className={cx("size-2 shrink-0 rounded-full", tagColorDotClass(t.colorIndex))}
                     />
                   ))}
@@ -705,8 +705,10 @@ export function FinderColumnView({
   const [rootPicked, setRootPicked] = useState<string | null>(null);
   const [focusedColIdx, setFocusedColIdx] = useState(0);
   const containerRef = useRef<HTMLDivElement>(null);
+  const pickSeqRef = useRef(0);
 
   useEffect(() => {
+    pickSeqRef.current += 1;
     setSubColumns([]);
     setRootPicked(null);
     setFocusedColIdx(0);
@@ -752,6 +754,7 @@ export function FinderColumnView({
   );
 
   const handlePickInColumn = async (colIdx: number, entry: FinderEntry) => {
+    const seq = ++pickSeqRef.current;
     onSelectSingle(entry);
     setFocusedColIdx(colIdx);
 
@@ -776,6 +779,7 @@ export function FinderColumnView({
           offset: 0,
           limit: 1000,
         });
+        if (seq !== pickSeqRef.current) return;
         setSubColumns((prev) => {
           const kept =
             colIdx === 0
@@ -887,6 +891,7 @@ export function FinderGalleryView({
       return;
     }
     let cancelled = false;
+    setPreview(null);
     void harborApi
       .finderReadPreview(heroEntry.path)
       .then((res) => {
@@ -999,7 +1004,11 @@ export function FinderGalleryView({
                     onClick={(e) =>
                       onSelect(entry, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })
                     }
-                    onContextMenu={() => onSelect(entry, { meta: false, shift: false })}
+                    onContextMenu={() => {
+                      if (!selectedPaths.has(entry.path)) {
+                        onSelect(entry, { meta: false, shift: false });
+                      }
+                    }}
                     onDoubleClick={() => onDoubleClick(entry)}
                     className={cx(
                       "relative flex h-[84px] w-[84px] shrink-0 cursor-default flex-col items-center justify-center gap-1 rounded-xl p-1.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",

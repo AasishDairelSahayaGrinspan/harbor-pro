@@ -79,6 +79,7 @@ import type {
   FinderViewMode,
   ParsedFilterChip,
   SortField,
+  VolumeInfo,
 } from "@shared/types";
 
 const DRAG_MIME = "application/x-pier-paths";
@@ -267,21 +268,19 @@ export function FinderPane({
 
   const closeTab = useCallback(
     (id: string) => {
-      setTabs((prev) => {
-        if (prev.length <= 1) return prev;
-        const idx = prev.findIndex((t) => t.id === id);
-        if (idx === -1) return prev;
-        const next = prev.filter((t) => t.id !== id);
-        if (id === activeTabId) {
-          const fallback = next[Math.max(0, idx - 1)] ?? next[0];
-          setActiveTabId(fallback.id);
-          clearSelectionState();
-          onPathChange(fallback.entries[fallback.index]);
-        }
-        return next;
-      });
+      if (tabs.length <= 1) return;
+      const idx = tabs.findIndex((t) => t.id === id);
+      if (idx === -1) return;
+      const next = tabs.filter((t) => t.id !== id);
+      setTabs(next);
+      if (id === activeTabId) {
+        const fallback = next[Math.max(0, idx - 1)] ?? next[0];
+        setActiveTabId(fallback.id);
+        clearSelectionState();
+        onPathChange(fallback.entries[fallback.index]);
+      }
     },
-    [activeTabId, clearSelectionState, onPathChange],
+    [activeTabId, clearSelectionState, onPathChange, tabs],
   );
 
   const selectTab = useCallback(
@@ -331,6 +330,7 @@ export function FinderPane({
   const canGoForward = activeTab.index < activeTab.entries.length - 1;
   const isVirtual = isVirtualFinderPath(path);
   const isTrash = isTrashFinderPath(path);
+  const inBin = isTrash || path.includes("/.Trash/");
   const canGoUp = !isVirtual && path !== "/" && path !== "~";
 
   const goBack = useCallback(() => {
@@ -502,6 +502,12 @@ export function FinderPane({
 
   const startRenameFor = useCallback(
     (entry: FinderEntry) => {
+      if (inBin) {
+        toast.info("Already in Bin", {
+          description: "Put items back before renaming them.",
+        });
+        return;
+      }
       if (entry.riskTier === "protected") {
         toast.info("Protected by Pier", {
           description: entry.riskReason ?? "Protected items cannot be renamed.",
@@ -518,7 +524,7 @@ export function FinderPane({
         setModalRenameError(null);
       }
     },
-    [viewMode],
+    [inBin, viewMode],
   );
 
   const cancelInlineRename = useCallback(() => {
@@ -603,6 +609,12 @@ export function FinderPane({
 
   const handleTrashEntries = useCallback(
     async (targets: FinderEntry[]) => {
+      if (inBin) {
+        toast.info("Already in Bin", {
+          description: "Use Put Back to restore or Empty Bin to permanently remove.",
+        });
+        return;
+      }
       const allowed = targets.filter((e) => e.riskTier !== "protected");
       const blockedCount = targets.length - allowed.length;
       if (allowed.length === 0) {
@@ -643,19 +655,33 @@ export function FinderPane({
           {
             label: "Undo",
             onClick: () => {
-              void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-                if (rr.restoredCount > 0) {
-                  toast.success(`Restored ${rr.restoredCount} item(s)`);
-                  const h = await harborApi.getAuditHistory();
-                  setScanState({ auditHistory: h, lastTrashBatchId: null });
-                  bumpFinderRefresh();
-                  refreshTrashInfo();
-                } else if (rr.errors.length > 0) {
+              void harborApi
+                .restoreFromTrash(res.batchId)
+                .then(async (rr) => {
+                  if (rr.restoredCount > 0 && rr.errors.length === 0) {
+                    toast.success(`Restored ${rr.restoredCount} item(s)`);
+                    const h = await harborApi.getAuditHistory();
+                    setScanState({ auditHistory: h, lastTrashBatchId: null });
+                    bumpFinderRefresh();
+                    refreshTrashInfo();
+                  } else if (rr.restoredCount > 0) {
+                    toast.info(
+                      `Restored ${rr.restoredCount} item(s), ${rr.errors.length} failed`,
+                      { description: rr.errors[0] },
+                    );
+                    const h = await harborApi.getAuditHistory();
+                    setScanState({ auditHistory: h, lastTrashBatchId: null });
+                    bumpFinderRefresh();
+                    refreshTrashInfo();
+                  } else if (rr.errors.length > 0) {
+                    toast.error("Couldn't restore from Bin", { description: rr.errors[0] });
+                  }
+                })
+                .catch((err) => {
                   toast.error("Couldn't restore from Bin", {
-                    description: rr.errors[0],
+                    description: err instanceof Error ? err.message : String(err),
                   });
-                }
-              });
+                });
             },
           },
         ];
@@ -680,11 +706,17 @@ export function FinderPane({
         });
       }
     },
-    [bumpFinderRefresh, refreshTrashInfo, setScanState],
+    [bumpFinderRefresh, inBin, refreshTrashInfo, setScanState],
   );
 
   const handleDuplicateEntries = useCallback(
     async (targets: FinderEntry[]) => {
+      if (inBin) {
+        toast.info("Already in Bin", {
+          description: "Put items back before duplicating them.",
+        });
+        return;
+      }
       const allowed = targets.filter((e) => e.riskTier !== "protected");
       if (allowed.length === 0) return;
       try {
@@ -699,7 +731,7 @@ export function FinderPane({
         });
       }
     },
-    [bumpFinderRefresh],
+    [bumpFinderRefresh, inBin],
   );
 
   const handleCopyEntries = useCallback(
@@ -819,6 +851,12 @@ export function FinderPane({
 
   const handleCompressEntries = useCallback(
     async (targets: FinderEntry[]) => {
+      if (inBin) {
+        toast.info("Already in Bin", {
+          description: "Put items back before compressing them.",
+        });
+        return;
+      }
       const allowed = targets.filter((e) => e.riskTier !== "protected");
       if (allowed.length === 0) {
         toast.info("Protected by Pier", {
@@ -840,7 +878,7 @@ export function FinderPane({
         });
       }
     },
-    [bumpFinderRefresh],
+    [bumpFinderRefresh, inBin],
   );
 
   const handleExtractEntry = useCallback(
@@ -1023,7 +1061,7 @@ export function FinderPane({
       onOpen: (entry) => {
         if (entry.isDir && !isAppBundleEntry(entry)) navigateTo(entry.path);
         else if (isDiskImageExt(entry.extension)) void handleMountImage(entry);
-        else void harborApi.openWithDefault(entry.path);
+        else void harborApi.openWithDefault(entry.path).catch((err) => toast.error(String(err)));
       },
       onShowPackageContents: (entry) => {
         navigateTo(entry.path);
@@ -1055,8 +1093,18 @@ export function FinderPane({
         void handleExtractEntry(entry);
       },
       onCopyPath: (entry) => {
-        void navigator.clipboard?.writeText(entry.path);
-        toast.success("Copied path");
+        if (!navigator.clipboard?.writeText) {
+          toast.error("Clipboard unavailable");
+          return;
+        }
+        void navigator.clipboard
+          .writeText(entry.path)
+          .then(() => toast.success("Copied path"))
+          .catch((err) =>
+            toast.error("Couldn't copy path", {
+              description: err instanceof Error ? err.message : String(err),
+            }),
+          );
       },
       onToggleTag: (entry, tagLabel, colorIndex) => {
         const exists = entry.tags.some((t) => t.colorIndex === colorIndex);
@@ -1208,13 +1256,13 @@ export function FinderPane({
         if (e.key === "ArrowDown" && activeEntry) { e.preventDefault(); itemActions.onOpen(activeEntry); return; }
         if (e.key.toLowerCase() === "o" && activeEntry) { e.preventDefault(); itemActions.onOpen(activeEntry); return; }
         if (e.key.toLowerCase() === "i" && activeEntry) { e.preventDefault(); setInspectorEntry(activeEntry); return; }
-        if (e.key.toLowerCase() === "r" && activeEntry) { e.preventDefault(); startRenameFor(activeEntry); return; }
-        if (e.key.toLowerCase() === "d" && selectedEntries.length > 0) {
+        if (e.key.toLowerCase() === "r" && activeEntry && !inBin) { e.preventDefault(); startRenameFor(activeEntry); return; }
+        if (e.key.toLowerCase() === "d" && selectedEntries.length > 0 && !inBin) {
           e.preventDefault();
           void handleDuplicateEntries(selectedEntries);
           return;
         }
-        if (e.key === "Backspace" && selectedEntries.length > 0) {
+        if (e.key === "Backspace" && selectedEntries.length > 0 && !inBin) {
           e.preventDefault();
           void handleTrashEntries(selectedEntries);
           return;
@@ -1270,13 +1318,13 @@ export function FinderPane({
         }
         if (e.key.toLowerCase() === "t" && !isVirtual) {
           e.preventDefault();
-          void harborApi.openInTerminal(path);
+          void harborApi.openInTerminal(path).catch((err) => toast.error(String(err)));
           return;
         }
       }
 
       // Enter -> Rename active entry (macOS Finder convention)
-      if (e.key === "Enter" && activeEntry && !isVirtual && !e.metaKey && !e.ctrlKey && !e.altKey) {
+      if (e.key === "Enter" && activeEntry && !isVirtual && !inBin && !e.metaKey && !e.ctrlKey && !e.altKey) {
         e.preventDefault();
         startRenameFor(activeEntry);
         return;
@@ -1357,6 +1405,7 @@ export function FinderPane({
     handlePasteEntries,
     handleTrashEntries,
     homeDir,
+    inBin,
     isActivePane,
     isVirtual,
     itemActions,
@@ -1407,7 +1456,22 @@ export function FinderPane({
     setQuery(next);
   };
 
-  const primaryVol = volumes[0];
+  const primaryVol: VolumeInfo | null = useMemo(() => {
+    if (volumes.length === 0) return null;
+    if (!isVirtual) {
+      const normalized = path.replace(/\/+$/, "") || "/";
+      const matched = volumes
+        .filter((v) => {
+          const mp = v.mountPoint.replace(/\/+$/, "") || "/";
+          return mp === "/"
+            ? normalized.startsWith("/")
+            : normalized === mp || normalized.startsWith(`${mp}/`);
+        })
+        .sort((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
+      if (matched) return matched;
+    }
+    return volumes.find((v) => v.isSystem) ?? volumes[0] ?? null;
+  }, [isVirtual, path, volumes]);
   const title = displayFinderPathTitle(path, homeDir);
 
   return (
@@ -1703,29 +1767,33 @@ export function FinderPane({
                       <span className="flex-1 text-start">Quick Look</span>
                       <span className="text-caption-1-regular text-text-tertiary">Space</span>
                     </DropdownItem>
-                    <DropdownItem
-                      onSelect={() => {
-                        setActionMenuOpen(false);
-                        startRenameFor(activeEntry);
-                      }}
-                    >
-                      <RiEditLine className="size-4 text-foreground-icon-secondary" aria-hidden />
-                      <span className="flex-1 text-start">Rename</span>
-                      <span className="text-caption-1-regular text-text-tertiary">⌘R</span>
-                    </DropdownItem>
-                    <DropdownItem
-                      onSelect={() => {
-                        setActionMenuOpen(false);
-                        void handleDuplicateEntries(selectedEntries);
-                      }}
-                    >
-                      <RiFileCopy2Line className="size-4 text-foreground-icon-secondary" aria-hidden />
-                      <span className="flex-1 text-start">Duplicate</span>
-                      <span className="text-caption-1-regular text-text-tertiary">⌘D</span>
-                    </DropdownItem>
+                    {!inBin && (
+                      <>
+                        <DropdownItem
+                          onSelect={() => {
+                            setActionMenuOpen(false);
+                            startRenameFor(activeEntry);
+                          }}
+                        >
+                          <RiEditLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                          <span className="flex-1 text-start">Rename</span>
+                          <span className="text-caption-1-regular text-text-tertiary">⌘R</span>
+                        </DropdownItem>
+                        <DropdownItem
+                          onSelect={() => {
+                            setActionMenuOpen(false);
+                            void handleDuplicateEntries(selectedEntries);
+                          }}
+                        >
+                          <RiFileCopy2Line className="size-4 text-foreground-icon-secondary" aria-hidden />
+                          <span className="flex-1 text-start">Duplicate</span>
+                          <span className="text-caption-1-regular text-text-tertiary">⌘D</span>
+                        </DropdownItem>
+                      </>
+                    )}
                   </>
                 )}
-                {selectedEntries.length > 0 && (
+                {!inBin && selectedEntries.length > 0 && (
                   <DropdownItem
                     onSelect={() => {
                       setActionMenuOpen(false);
@@ -1738,7 +1806,7 @@ export function FinderPane({
                     </span>
                   </DropdownItem>
                 )}
-                {dualPane && otherPanePath && !isVirtualFinderPath(otherPanePath) && selectedEntries.length > 0 && (
+                {!inBin && dualPane && otherPanePath && !isVirtualFinderPath(otherPanePath) && selectedEntries.length > 0 && (
                   <DropdownItem
                     onSelect={() => {
                       setActionMenuOpen(false);
@@ -1767,7 +1835,7 @@ export function FinderPane({
                     <DropdownItem
                       onSelect={() => {
                         setActionMenuOpen(false);
-                        void harborApi.openInTerminal(path);
+                        void harborApi.openInTerminal(path).catch((err) => toast.error(String(err)));
                       }}
                     >
                       <RiTerminalBoxLine className="size-4 text-foreground-icon-secondary" aria-hidden />
@@ -1776,7 +1844,7 @@ export function FinderPane({
                     <DropdownItem
                       onSelect={() => {
                         setActionMenuOpen(false);
-                        void harborApi.revealInFinder(path);
+                        void harborApi.revealInFinder(path).catch((err) => toast.error(String(err)));
                       }}
                     >
                       <RiShareBoxLine className="size-4 text-foreground-icon-secondary" aria-hidden />
@@ -1789,17 +1857,29 @@ export function FinderPane({
               {selectedEntries.length > 0 && (
                 <>
                   <DropdownDivider />
-                  <DropdownItem
-                    className="text-text-destructive"
-                    onSelect={() => {
-                      setActionMenuOpen(false);
-                      void handleTrashEntries(selectedEntries);
-                    }}
-                  >
-                    <RiDeleteBinLine className="size-4" aria-hidden />
-                    <span className="flex-1 text-start">Move to Bin</span>
-                    <span className="text-caption-1-regular opacity-75">⌘⌫</span>
-                  </DropdownItem>
+                  {inBin ? (
+                    <DropdownItem
+                      onSelect={() => {
+                        setActionMenuOpen(false);
+                        void handlePutBackEntries(selectedEntries);
+                      }}
+                    >
+                      <RiRestartLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                      <span className="flex-1 text-start">Put Back</span>
+                    </DropdownItem>
+                  ) : (
+                    <DropdownItem
+                      className="text-text-destructive"
+                      onSelect={() => {
+                        setActionMenuOpen(false);
+                        void handleTrashEntries(selectedEntries);
+                      }}
+                    >
+                      <RiDeleteBinLine className="size-4" aria-hidden />
+                      <span className="flex-1 text-start">Move to Bin</span>
+                      <span className="text-caption-1-regular opacity-75">⌘⌫</span>
+                    </DropdownItem>
+                  )}
                 </>
               )}
             </DropdownPopover>

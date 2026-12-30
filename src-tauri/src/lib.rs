@@ -1673,4 +1673,97 @@ mod tests {
         assert!(res.is_err());
         assert!(!dir.path().join("bad").exists());
     }
+
+    #[test]
+    fn batch_rename_case_and_affix_rules_preserve_extensions() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("My Report_v1.pdf");
+        fs::write(&file, b"pdf").unwrap();
+        let raw = vec![file.to_string_lossy().to_string()];
+
+        let kebab = finder::compute_rename_preview(
+            &raw,
+            &models::RenameRule::Case {
+                mode: "kebab".into(),
+            },
+        );
+        assert!(kebab.valid);
+        assert_eq!(kebab.items[0].new_name, "my-report-v1.pdf");
+
+        let title = finder::compute_rename_preview(
+            &raw,
+            &models::RenameRule::Case {
+                mode: "title".into(),
+            },
+        );
+        assert!(title.valid);
+        assert_eq!(title.items[0].new_name, "My Report V1.pdf");
+
+        let affix = finder::compute_rename_preview(
+            &raw,
+            &models::RenameRule::Affix {
+                prefix: "2026_".into(),
+                suffix: "_final".into(),
+            },
+        );
+        assert!(affix.valid);
+        assert_eq!(affix.items[0].new_name, "2026_My Report_v1_final.pdf");
+    }
+
+    #[test]
+    fn scanner_build_breadcrumbs_orders_root_to_leaf() {
+        let make_dir = |id: usize, parent_id: Option<usize>, name: &str, path: &str, children: Vec<usize>| {
+            scanner::FileNode {
+                id,
+                parent_id,
+                name: name.into(),
+                path: path.into(),
+                is_dir: true,
+                is_symlink: false,
+                logical_size: 0,
+                allocated_size: 0,
+                file_count: 0,
+                dir_count: 0,
+                modified_ms: 0,
+                dev: 1,
+                ino: id as u64,
+                nlink: 1,
+                risk_tier: RiskTier::Review,
+                risk_reason: None,
+                category: "other".into(),
+                children,
+            }
+        };
+        let idx = scanner::ScanIndex {
+            id: "crumbs-test".into(),
+            root_path: "/tmp/root".into(),
+            root_node_id: 0,
+            nodes: vec![
+                make_dir(0, None, "root", "/tmp/root", vec![1]),
+                make_dir(1, Some(0), "mid", "/tmp/root/mid", vec![2]),
+                make_dir(2, Some(1), "leaf", "/tmp/root/mid/leaf", vec![]),
+            ],
+            path_to_id: std::collections::HashMap::new(),
+            total_files: 0,
+            total_dirs: 3,
+            total_logical_bytes: 0,
+            total_allocated_bytes: 0,
+            hardlinks_deduped: 0,
+            skipped_errors: 0,
+            elapsed_ms: 1,
+        };
+        let crumbs = scanner::build_breadcrumbs(&idx, 2);
+        assert_eq!(crumbs.len(), 3);
+        assert_eq!(crumbs.iter().map(|c| c.id).collect::<Vec<_>>(), vec![0, 1, 2]);
+        assert_eq!(crumbs[0].name, "root");
+        assert_eq!(crumbs[1].path, "/tmp/root/mid");
+        assert_eq!(crumbs[2].name, "leaf");
+    }
+
+    #[test]
+    fn compress_items_rejects_protected_parent_directory() {
+        let res = finder::compress_items(&["/System/test_nonexistent.txt".to_string()]);
+        let msg = res.unwrap_err().to_string();
+        assert!(msg.contains("Protected"), "Unexpected error: {}", msg);
+    }
 }

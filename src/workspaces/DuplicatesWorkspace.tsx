@@ -114,15 +114,24 @@ export function DuplicatesWorkspace({
 
   const handleStrategy = async (s: SmartSelectionStrategy) => {
     setStrategy(s);
-    if (!dupResult) return;
-    const updated = await harborApi.applySmartSelection(dupResult.groups, s);
-    setScanState({
-      dupResult: {
-        ...dupResult,
-        groups: updated,
-        totalReclaimableBytes: updated.reduce((acc, g) => acc + g.reclaimableBytes, 0),
-      },
-    });
+    const current = useHarborStore.getState().dupResult;
+    if (!current) return;
+    try {
+      const updated = await harborApi.applySmartSelection(current.groups, s);
+      const latest = useHarborStore.getState().dupResult;
+      if (!latest || latest.jobId !== current.jobId) return;
+      setScanState({
+        dupResult: {
+          ...latest,
+          groups: updated,
+          totalReclaimableBytes: updated.reduce((acc, g) => acc + g.reclaimableBytes, 0),
+        },
+      });
+    } catch (err) {
+      toast.error("Couldn't update selection", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
   };
 
   const toggleFile = (groupId: string, fileId: string) => {
@@ -219,21 +228,40 @@ export function DuplicatesWorkspace({
         {
           label: "Undo",
           onClick: () => {
-            void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-              if (rr.restoredCount > 0) {
-                toast.success(`Restored ${rr.restoredCount} duplicate(s) from Bin`);
-                const h = await harborApi.getAuditHistory();
-                setScanState({
-                  auditHistory: h,
-                  lastTrashBatchId: null,
-                  ...(previousResult ? { dupResult: previousResult } : {}),
+            void harborApi
+              .restoreFromTrash(res.batchId)
+              .then(async (rr) => {
+                if (rr.restoredCount > 0 && rr.errors.length === 0) {
+                  toast.success(`Restored ${rr.restoredCount} duplicate(s) from Bin`);
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({
+                    auditHistory: h,
+                    lastTrashBatchId: null,
+                    ...(previousResult ? { dupResult: previousResult } : {}),
+                  });
+                  bumpFinderRefresh();
+                  onRefreshAfterTrash?.();
+                } else if (rr.restoredCount > 0) {
+                  toast.info(
+                    `Restored ${rr.restoredCount} duplicate(s), ${rr.errors.length} failed`,
+                    { description: rr.errors[0] },
+                  );
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({
+                    auditHistory: h,
+                    lastTrashBatchId: null,
+                  });
+                  bumpFinderRefresh();
+                  onRefreshAfterTrash?.();
+                } else if (rr.errors.length > 0) {
+                  toast.error("Couldn't restore duplicates", { description: rr.errors[0] });
+                }
+              })
+              .catch((err) => {
+                toast.error("Couldn't restore duplicates", {
+                  description: err instanceof Error ? err.message : String(err),
                 });
-                bumpFinderRefresh();
-                onRefreshAfterTrash?.();
-              } else if (rr.errors.length > 0) {
-                toast.error("Couldn't restore duplicates", { description: rr.errors[0] });
-              }
-            });
+              });
           },
         },
       ];
@@ -323,6 +351,7 @@ export function DuplicatesWorkspace({
         {allGroups.length > 0 && (
           <div className="flex flex-wrap items-center justify-between gap-3">
             <SegmentedControl
+              aria-label="Smart selection strategy"
               selectedKeys={new Set([strategy])}
               onSelectionChange={(keys) => {
                 const first = [...keys][0];
