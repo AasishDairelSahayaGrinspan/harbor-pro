@@ -149,7 +149,29 @@ export function DiskMapWorkspace({
     [treemap?.buckets],
   );
 
-  const primaryVol = volumes[0];
+  const primaryVol = useMemo(() => {
+    if (volumes.length === 0) return null;
+    const rawTarget = treemap?.root.path ?? scanTarget;
+    if (rawTarget) {
+      const expandedTarget =
+        rawTarget === "~"
+          ? homeDir
+          : rawTarget.startsWith("~/") && homeDir !== "~"
+            ? `${homeDir.replace(/\/+$/, "")}${rawTarget.slice(1)}`
+            : rawTarget;
+      const normalized = expandedTarget.replace(/\/+$/, "") || "/";
+      const matched = volumes
+        .filter((v) => {
+          const mp = v.mountPoint.replace(/\/+$/, "") || "/";
+          return mp === "/"
+            ? normalized.startsWith("/")
+            : normalized === mp || normalized.startsWith(`${mp}/`);
+        })
+        .sort((a, b) => b.mountPoint.length - a.mountPoint.length)[0];
+      if (matched) return matched;
+    }
+    return volumes.find((v) => v.isSystem) ?? volumes[0] ?? null;
+  }, [homeDir, scanTarget, treemap?.root.path, volumes]);
   const totalFiles = isScanning
     ? progress?.filesScanned ?? 0
     : treemap?.root.fileCount ?? 0;

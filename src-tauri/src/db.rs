@@ -151,8 +151,8 @@ impl Database {
                 timestamp_ms: row.get(1)?,
                 mode,
                 label: row.get(3)?,
-                item_count: row.get::<_, i64>(4)? as usize,
-                reclaimed_bytes: row.get::<_, i64>(5)? as u64,
+                item_count: row.get::<_, i64>(4)?.max(0) as usize,
+                reclaimed_bytes: row.get::<_, i64>(5)?.max(0) as u64,
                 restored: row.get::<_, i64>(6)? != 0,
                 restored_at_ms: row.get(7)?,
                 items: Vec::new(),
@@ -181,7 +181,7 @@ impl Database {
                         batch_id: row.get(1)?,
                         original_path: row.get(2)?,
                         trash_path: row.get(3)?,
-                        size_bytes: row.get::<_, i64>(4)? as u64,
+                        size_bytes: row.get::<_, i64>(4)?.max(0) as u64,
                         risk_tier,
                         restored: row.get::<_, i64>(6)? != 0,
                         error: row.get(7)?,
@@ -211,8 +211,8 @@ impl Database {
                 timestamp_ms: row.get(1)?,
                 mode,
                 label: row.get(3)?,
-                item_count: row.get::<_, i64>(4)? as usize,
-                reclaimed_bytes: row.get::<_, i64>(5)? as u64,
+                item_count: row.get::<_, i64>(4)?.max(0) as usize,
+                reclaimed_bytes: row.get::<_, i64>(5)?.max(0) as u64,
                 restored: row.get::<_, i64>(6)? != 0,
                 restored_at_ms: row.get(7)?,
                 items: Vec::new(),
@@ -240,7 +240,7 @@ impl Database {
                     batch_id: row.get(1)?,
                     original_path: row.get(2)?,
                     trash_path: row.get(3)?,
-                    size_bytes: row.get::<_, i64>(4)? as u64,
+                    size_bytes: row.get::<_, i64>(4)?.max(0) as u64,
                     risk_tier,
                     restored: row.get::<_, i64>(6)? != 0,
                     error: row.get(7)?,
@@ -333,7 +333,12 @@ impl Database {
         conn.query_row(
             "SELECT logical_size, allocated_size FROM folder_sizes WHERE path = ?1",
             params![normalized],
-            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?.max(0) as u64,
+                    row.get::<_, i64>(1)?.max(0) as u64,
+                ))
+            },
         )
         .ok()
     }
@@ -356,7 +361,10 @@ impl Database {
                 raw.as_str()
             };
             if let Ok(pair) = stmt.query_row(params![norm], |row| {
-                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+                Ok((
+                    row.get::<_, i64>(0)?.max(0) as u64,
+                    row.get::<_, i64>(1)?.max(0) as u64,
+                ))
             }) {
                 out.insert(norm.to_string(), pair);
             }
@@ -365,6 +373,11 @@ impl Database {
     }
 
     pub fn find_audit_original_for_trash(&self, trash_path: &str) -> Option<(String, String, String)> {
+        let norm = if trash_path.len() > 1 {
+            trash_path.trim_end_matches('/')
+        } else {
+            trash_path
+        };
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT batch_id, id, original_path
@@ -372,7 +385,7 @@ impl Database {
              WHERE trash_path = ?1 AND restored = 0 AND error IS NULL
              ORDER BY rowid DESC
              LIMIT 1",
-            params![trash_path],
+            params![norm],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .ok()

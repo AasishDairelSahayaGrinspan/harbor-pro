@@ -122,10 +122,15 @@ export function SmartCleanWorkspace({
   const protectedGroups = filterGroups("protected");
 
   const handleSelectAllSafe = () => {
-    const next = new Set(stagedIds);
-    for (const g of (report?.groups ?? []).filter((gr) => gr.riskTier === "safe")) {
-      for (const it of g.items) next.add(it.id);
+    const safeItems = (report?.groups ?? [])
+      .filter((gr) => gr.riskTier === "safe")
+      .flatMap((g) => g.items);
+    if (safeItems.length === 0) {
+      toast.info("No safe cleanup targets to select");
+      return;
     }
+    const next = new Set(stagedIds);
+    for (const it of safeItems) next.add(it.id);
     setStagedIds(next);
     toast.success("Selected all safe cleanup targets");
   };
@@ -190,7 +195,7 @@ export function SmartCleanWorkspace({
   };
 
   const handleMoveToTrash = async () => {
-    if (stagedItems.length === 0) return;
+    if (executing || stagedItems.length === 0) return;
     setExecuting(true);
     try {
       const res = await harborApi.executeCleanup({
@@ -278,7 +283,7 @@ export function SmartCleanWorkspace({
   };
 
   const handlePermanentDelete = async () => {
-    if (stagedItems.length === 0) return;
+    if (executing || stagedItems.length === 0) return;
     const execItems = stagedItems.map((it) => ({
       id: it.id,
       path: it.path,

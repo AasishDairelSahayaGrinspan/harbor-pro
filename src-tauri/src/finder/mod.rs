@@ -849,19 +849,35 @@ fn sort_entries(entries: &mut [FinderEntry], sort_by: SortField, sort_asc: bool)
             SortField::Size => a
                 .allocated_size
                 .max(a.size)
-                .cmp(&b.allocated_size.max(b.size)),
-            SortField::LogicalSize => a.size.cmp(&b.size),
-            SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-            SortField::Modified => a.modified_ms.cmp(&b.modified_ms),
+                .cmp(&b.allocated_size.max(b.size))
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.path.cmp(&b.path)),
+            SortField::LogicalSize => a
+                .size
+                .cmp(&b.size)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.path.cmp(&b.path)),
+            SortField::Name => a
+                .name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.path.cmp(&b.path)),
+            SortField::Modified => a
+                .modified_ms
+                .cmp(&b.modified_ms)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.path.cmp(&b.path)),
             SortField::Kind => a
                 .kind
                 .to_lowercase()
                 .cmp(&b.kind.to_lowercase())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.path.cmp(&b.path)),
             SortField::Files => a
                 .is_dir
                 .cmp(&b.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+                .then_with(|| a.path.cmp(&b.path)),
         };
         if sort_asc { ord } else { ord.reverse() }
     });
@@ -993,6 +1009,8 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
             || new_name.contains('/')
             || new_name.contains('\0');
         let new_path = parent.join(&new_name).to_string_lossy().to_string();
+        let dest_protected = !invalid_name && is_protected_path(Path::new(&new_path)).is_some();
+        let protected_blocked = protected_blocked || dest_protected;
         let changed = new_name != original_name;
         *target_counts.entry(new_path.to_ascii_lowercase()).or_insert(0) += 1;
 
@@ -1158,6 +1176,9 @@ pub fn execute_batch_rename(paths: &[String], rule: &RenameRule) -> RenameResult
 
 pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
     let dest = PathBuf::from(expand_tilde(target_dir));
+    if let Some(reason) = is_protected_path(&dest) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
     if !dest.is_dir() {
         return Err(anyhow!("Destination is not a directory: {}", target_dir));
     }
@@ -1168,13 +1189,21 @@ pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
         if let Some(reason) = is_protected_path(p) {
             return Err(anyhow!("Protected path blocked: {}", reason));
         }
-        if let Ok(src_canon) = std::fs::canonicalize(p) {
-            if dest_canon == src_canon || dest_canon.starts_with(&src_canon) {
-                return Err(anyhow!("Cannot move a folder into itself"));
+        let is_real_dir = std::fs::symlink_metadata(p)
+            .map(|m| !m.file_type().is_symlink() && m.is_dir())
+            .unwrap_or(false);
+        if is_real_dir {
+            if let Ok(src_canon) = std::fs::canonicalize(p) {
+                if dest_canon == src_canon || dest_canon.starts_with(&src_canon) {
+                    return Err(anyhow!("Cannot move a folder into itself"));
+                }
             }
         }
         let name = p.file_name().ok_or_else(|| anyhow!("Invalid source path"))?;
         let target = dest.join(name);
+        if let Some(reason) = is_protected_path(&target) {
+            return Err(anyhow!("Protected destination blocked: {}", reason));
+        }
         if target == p {
             continue;
         }
@@ -1258,6 +1287,9 @@ pub fn rename_item(path: &str, new_name: &str) -> Result<String> {
     if dest == src {
         return Ok(path.to_string());
     }
+    if let Some(reason) = is_protected_path(&dest) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
     // Allow case-only renames on case-insensitive macOS APFS (same dev+ino),
     // while blocking overwrites of existing files or dangling symlinks.
     if (dest.exists() || std::fs::symlink_metadata(&dest).is_ok()) && !is_same_inode(src, &dest) {
@@ -1293,6 +1325,9 @@ pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
             return Err(anyhow!("Protected path blocked: {}", reason));
         }
         let parent = src.parent().ok_or_else(|| anyhow!("Invalid source path"))?;
+        if let Some(reason) = is_protected_path(parent) {
+            return Err(anyhow!("Protected destination blocked: {}", reason));
+        }
         let meta = std::fs::symlink_metadata(src)?;
         let is_symlink = meta.file_type().is_symlink();
         let is_dir = !is_symlink && meta.is_dir();

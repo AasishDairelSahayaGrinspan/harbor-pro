@@ -105,7 +105,15 @@ export function AppInstallModal({
     void harborApi
       .inspectAppInstaller(sourcePath)
       .then((res) => {
-        if (cancelled) return;
+        if (cancelled) {
+          if (res.mountedByHarbor && res.mountedVolumePath) {
+            void harborApi
+              .unmountVolume(res.mountedVolumePath, false)
+              .catch(() => {})
+              .finally(() => void onRefreshVolumesRef.current());
+          }
+          return;
+        }
         setInspection(res);
         if (res.apps.length > 0) {
           setSelectedAppPath(res.apps[0].sourcePath);
@@ -158,7 +166,7 @@ export function AppInstallModal({
       void harborApi
         .unmountVolume(mp, false)
         .catch(() => {})
-        .finally(() => onRefreshVolumes());
+        .finally(() => void onRefreshVolumesRef.current());
     }
   };
 
@@ -227,7 +235,9 @@ export function AppInstallModal({
   };
 
   const handleTrashPkg = async (pkgPath: string) => {
+    if (busy) return;
     setBusy(true);
+    setErrorMsg(null);
     try {
       const res = await harborApi.executeCleanup({
         items: [

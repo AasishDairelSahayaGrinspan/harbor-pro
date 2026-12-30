@@ -186,11 +186,24 @@ export const useHarborStore = create<HarborState>()(
           const expand = (p: string) =>
             p === "~" ? dir : p.startsWith("~/") ? `${base}${p.slice(1)}` : p;
           const nextFinderPath = expand(s.finderPath);
+          const nextRecent: string[] = [];
+          const seen = new Set<string>();
+          for (const raw of s.recentFinderPaths) {
+            const expanded = expand(raw);
+            if (!expanded || expanded === "~" || expanded === "/") continue;
+            const norm = expanded.length > 1 ? expanded.replace(/\/+$/, "") : expanded;
+            if (!seen.has(norm)) {
+              seen.add(norm);
+              nextRecent.push(norm);
+            }
+            if (nextRecent.length >= 8) break;
+          }
           return {
             homeDir: dir,
             homeReady: true,
             scanTarget: expand(s.scanTarget),
             finderPath: nextFinderPath,
+            recentFinderPaths: nextRecent,
             finderNavNonce:
               nextFinderPath !== s.finderPath ? s.finderNavNonce + 1 : s.finderNavNonce,
           };
@@ -240,7 +253,13 @@ export const useHarborStore = create<HarborState>()(
       setFinderShowHidden: (v) => set({ finderShowHidden: v }),
       setFinderShowPathBar: (v) => set({ finderShowPathBar: v }),
       setFinderShowStatusBar: (v) => set({ finderShowStatusBar: v }),
-      setFinderIconSize: (px) => set({ finderIconSize: Math.max(40, Math.min(128, px)) }),
+      setFinderIconSize: (px) =>
+        set({
+          finderIconSize: Math.max(
+            40,
+            Math.min(128, Number.isFinite(px) ? Math.round(px) : 64),
+          ),
+        }),
       setFinderDualPane: (v) => set({ finderDualPane: v }),
       setFinderClipboard: (c) => set({ finderClipboard: c }),
       recordRecentFinderPath: (p) =>

@@ -11,7 +11,13 @@ const TARGET_CACHE_BYTES: u64 = 100 * 1024 * 1024;
 const MAX_CACHE_FILES: usize = 1500;
 const TARGET_CACHE_FILES: usize = 1000;
 
-fn prune_cache_if_needed(dir: &Path) {
+pub fn prune_cache_with_limits(
+    dir: &Path,
+    max_bytes: u64,
+    target_bytes: u64,
+    max_files: usize,
+    target_files: usize,
+) {
     let Ok(read) = std::fs::read_dir(dir) else {
         return;
     };
@@ -35,13 +41,13 @@ fn prune_cache_if_needed(dir: &Path) {
             }
         }
     }
-    if total_bytes <= MAX_CACHE_BYTES && files.len() <= MAX_CACHE_FILES {
+    if total_bytes <= max_bytes && files.len() <= max_files {
         return;
     }
     files.sort_by_key(|(_, _, mt)| *mt);
     let mut remaining_files = files.len();
     for (p, sz, _) in files {
-        if total_bytes <= TARGET_CACHE_BYTES && remaining_files <= TARGET_CACHE_FILES {
+        if total_bytes <= target_bytes && remaining_files <= target_files {
             break;
         }
         if std::fs::remove_file(&p).is_ok() {
@@ -49,6 +55,16 @@ fn prune_cache_if_needed(dir: &Path) {
             remaining_files = remaining_files.saturating_sub(1);
         }
     }
+}
+
+fn prune_cache_if_needed(dir: &Path) {
+    prune_cache_with_limits(
+        dir,
+        MAX_CACHE_BYTES,
+        TARGET_CACHE_BYTES,
+        MAX_CACHE_FILES,
+        TARGET_CACHE_FILES,
+    );
 }
 
 pub fn encode_base64(bytes: &[u8]) -> String {
@@ -221,8 +237,11 @@ fn generate_with_sips(source: &Path, max_size: u32, out_png: &Path) -> bool {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    let ok = matches!(status, Ok(s) if s.success()) && tmp_png.is_file();
-    if ok && std::fs::rename(&tmp_png, out_png).is_ok() {
+    let valid_png = matches!(status, Ok(s) if s.success())
+        && std::fs::read(&tmp_png)
+            .map(|b| is_valid_png_bytes(&b))
+            .unwrap_or(false);
+    if valid_png && std::fs::rename(&tmp_png, out_png).is_ok() {
         true
     } else {
         let _ = std::fs::remove_file(&tmp_png);
@@ -231,7 +250,8 @@ fn generate_with_sips(source: &Path, max_size: u32, out_png: &Path) -> bool {
 }
 
 pub fn get_file_thumbnail(path: &str, max_size: u32) -> Result<Option<String>> {
-    let p = Path::new(path);
+    let expanded = crate::scanner::expand_tilde(path);
+    let p = Path::new(&expanded);
     let Ok(meta) = std::fs::symlink_metadata(p) else {
         return Ok(None);
     };
@@ -269,7 +289,7 @@ pub fn get_file_thumbnail(path: &str, max_size: u32) -> Result<Option<String>> {
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let mut hasher = blake3::Hasher::new();
-    hasher.update(path.as_bytes());
+    hasher.update(expanded.as_bytes());
     hasher.update(&mtime.to_le_bytes());
     hasher.update(&meta.len().to_le_bytes());
     hasher.update(&size.to_le_bytes());

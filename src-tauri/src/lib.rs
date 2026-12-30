@@ -1809,4 +1809,101 @@ mod tests {
         assert!(macos::open_with_default(&missing_str).is_err());
         assert!(macos::open_in_terminal(&missing_str).is_err());
     }
+
+    #[test]
+    fn finder_mutations_block_protected_destinations_and_allow_symlink_move() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("file.txt");
+        fs::write(&file, b"data").unwrap();
+        let file_str = file.to_string_lossy().to_string();
+
+        let mv_sys = finder::move_items(&[file_str.clone()], "/System");
+        assert!(mv_sys.is_err());
+        assert!(mv_sys.unwrap_err().to_string().contains("Protected"));
+
+        let rn_git = finder::rename_item(&file_str, ".git");
+        assert!(rn_git.is_err());
+        assert!(rn_git.unwrap_err().to_string().contains("Protected"));
+
+        let preview = finder::compute_rename_preview(
+            &[file_str],
+            &models::RenameRule::Regex {
+                pattern: r"^file\.txt$".into(),
+                replacement: ".git".into(),
+                case_insensitive: false,
+            },
+        );
+        assert!(!preview.valid);
+        assert!(preview.items[0].protected_blocked);
+
+        let parent = dir.path().join("parent");
+        let sub = parent.join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        let link = dir.path().join("link_to_parent");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&parent, &link).unwrap();
+        let moved = finder::move_items(
+            &[link.to_string_lossy().to_string()],
+            &sub.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(moved, 1);
+        let moved_link = sub.join("link_to_parent");
+        assert!(fs::symlink_metadata(&moved_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+    }
+
+    #[test]
+    fn thumbs_prune_cache_with_limits_evicts_oldest_pngs_only() {
+        let dir = TempDir::new().unwrap();
+        let keep = dir.path().join("keep.txt");
+        fs::write(&keep, b"stay").unwrap();
+        for name in ["a.png", "b.png", "c.png", "d.png"] {
+            fs::write(dir.path().join(name), b"\x89PNG\r\n\x1a\n1234").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(15));
+        }
+
+        thumbs::prune_cache_with_limits(dir.path(), 10_000, 10_000, 2, 2);
+
+        let png_count = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().extension().and_then(|x| x.to_str()) == Some("png"))
+            .count();
+        assert_eq!(png_count, 2);
+        assert!(keep.exists());
+    }
+
+    #[test]
+    fn db_find_audit_original_for_trash_normalizes_trailing_slash() {
+        let database = db::Database::open_in_memory().unwrap();
+        let batch = models::CleanupBatch {
+            id: "slash-batch".into(),
+            timestamp_ms: 1_700_000_000_000,
+            mode: DeletionMode::MoveToTrash,
+            label: "Slash test".into(),
+            item_count: 1,
+            reclaimed_bytes: 64,
+            restored: false,
+            restored_at_ms: None,
+            items: vec![models::AuditItemRecord {
+                id: "slash-item".into(),
+                batch_id: "slash-batch".into(),
+                original_path: "/tmp/Folder".into(),
+                trash_path: Some("/Users/me/.Trash/Folder".into()),
+                size_bytes: 64,
+                risk_tier: RiskTier::Review,
+                restored: false,
+                error: None,
+            }],
+        };
+        database.insert_audit_batch(&batch).unwrap();
+        let found = database.find_audit_original_for_trash("/Users/me/.Trash/Folder/");
+        assert_eq!(
+            found,
+            Some(("slash-batch".into(), "slash-item".into(), "/tmp/Folder".into()))
+        );
+    }
 }

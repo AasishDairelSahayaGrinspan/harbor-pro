@@ -59,6 +59,7 @@ export function FinderWorkspace({
   const [seqPadding, setSeqPadding] = useState("3");
   const [caseMode, setCaseMode] = useState<"lower" | "upper" | "title" | "kebab" | "snake">("kebab");
   const [preview, setPreview] = useState<RenamePreview | null>(null);
+  const [renaming, setRenaming] = useState(false);
 
   const currentRule: RenameRule = useMemo(() => {
     if (renameMode === "regex") {
@@ -110,7 +111,8 @@ export function FinderWorkspace({
   };
 
   const executeRename = async () => {
-    if (renameTargets.length === 0) return;
+    if (renaming || renameTargets.length === 0) return;
+    setRenaming(true);
     try {
       const res = await harborApi.batchRenameExecute(renameTargets, currentRule);
       if (!res.preview.valid) {
@@ -135,6 +137,8 @@ export function FinderWorkspace({
       toast.error("Batch rename failed", {
         description: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setRenaming(false);
     }
   };
 
@@ -187,7 +191,9 @@ export function FinderWorkspace({
       {/* Batch Rename Drawer */}
       <Drawer
         isOpen={renameOpen}
-        onOpenChange={setRenameOpen}
+        onOpenChange={(open) => {
+          if (!renaming) setRenameOpen(open);
+        }}
         placement="end"
         size="md"
       >
@@ -319,15 +325,15 @@ export function FinderWorkspace({
           </div>
         </DrawerBody>
         <DrawerFooter>
-          <Button variant="secondary" onClick={() => setRenameOpen(false)}>
+          <Button variant="secondary" disabled={renaming} onClick={() => setRenameOpen(false)}>
             Cancel
           </Button>
           <Button
             variant="primary"
-            disabled={!preview || !preview.valid || preview.changedCount === 0}
+            disabled={renaming || !preview || !preview.valid || preview.changedCount === 0}
             onClick={() => void executeRename()}
           >
-            Apply ({preview?.changedCount ?? 0})
+            {renaming ? "Renaming…" : `Apply (${preview?.changedCount ?? 0})`}
           </Button>
         </DrawerFooter>
       </Drawer>
