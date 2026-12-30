@@ -1,0 +1,25 @@
+# Dependencies
+node_modules/
+.pnpm-store/
+
+# Build outputs
+dist/
+src-tauri/target/
+
+# macOS
+.DS_Store
+
+# Logs & local state
+*.log
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Editor
+.vscode/
+.idea/

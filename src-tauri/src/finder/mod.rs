@@ -1,0 +1,1105 @@
+use crate::cleaner::{classify_node_risk, is_protected_path};
+use crate::macos::{get_finder_tags, get_where_froms, is_macos_alias};
+use crate::models::{
+    FilePreviewPayload, FinderEntry, FinderListRequest, FinderListResponse, ParsedFilterChip,
+    RenamePreview, RenamePreviewItem, RenameResult, RenameRule, SortField,
+};
+use crate::scanner::{expand_tilde, ScanIndex};
+use anyhow::{anyhow, Result};
+use chrono::Utc;
+use regex::{Regex, RegexBuilder};
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
+use std::os::macos::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+const DAY_MS: i64 = 86_400_000;
+
+fn time_ms(t: std::io::Result<SystemTime>) -> i64 {
+    t.ok()
+        .and_then(|st| st.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
+}
+
+fn format_mode(mode: u32) -> String {
+    let mut s = String::with_capacity(9);
+    let flags = [
+        (0o400, 'r'),
+        (0o200, 'w'),
+        (0o100, 'x'),
+        (0o040, 'r'),
+        (0o020, 'w'),
+        (0o010, 'x'),
+        (0o004, 'r'),
+        (0o002, 'w'),
+        (0o001, 'x'),
+    ];
+    for (bit, ch) in flags {
+        s.push(if mode & bit != 0 { ch } else { '-' });
+    }
+    s
+}
+
+#[derive(Default)]
+pub struct QueryFilter {
+    extensions: Vec<String>,
+    min_size_bytes: Option<u64>,
+    max_age_days: Option<i64>,
+    source_contains: Option<String>,
+    text_terms: Vec<String>,
+    chips: Vec<ParsedFilterChip>,
+}
+
+fn size_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:over|above|>|>=)\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|b)\b").unwrap()
+    })
+}
+
+fn source_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"from\s+(slack|chrome|safari|gmail|chatgpt|discord|figma)\b").unwrap()
+    })
+}
+
+fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static str], &'static str)] {
+    static LIST: OnceLock<Vec<(Vec<(&'static str, Regex)>, &'static [&'static str], &'static str)>> =
+        OnceLock::new();
+    LIST.get_or_init(|| {
+        let raw: &[(&[&str], &[&str], &str)] = &[
+            (&["pdf", "pdfs"], &["pdf"], "PDF"),
+            (
+                &["image", "images", "photo", "photos"],
+                &["png", "jpg", "jpeg", "heic", "webp", "gif"],
+                "Images",
+            ),
+            (
+                &["video", "videos", "movie", "movies"],
+                &["mp4", "mov", "mkv", "avi", "m4v", "webm"],
+                "Videos",
+            ),
+            (
+                &["installer", "installers", "dmg"],
+                &["dmg", "pkg", "iso", "xip"],
+                "Installers",
+            ),
+            (
+                &["archive", "archives", "zip"],
+                &["zip", "tar", "gz", "7z", "rar"],
+                "Archives",
+            ),
+            (
+                &["doc", "docs", "document", "documents"],
+                &["pdf", "doc", "docx", "pages", "md", "txt"],
+                "Docs",
+            ),
+        ];
+        raw.iter()
+            .map(|(words, exts, label)| {
+                let compiled = words
+                    .iter()
+                    .map(|w| (*w, Regex::new(&format!(r"\b{}\b", regex::escape(w))).unwrap()))
+                    .collect();
+                (compiled, *exts, *label)
+            })
+            .collect()
+    })
+}
+
+/// Parses Harbor-style natural language queries like "pdfs from last week over 5 mb"
+pub fn parse_natural_query(query: &str) -> QueryFilter {
+    let mut qf = QueryFilter::default();
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return qf;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+
+    // Size filter: "over 5 mb", "> 100kb", "over 1 gb"
+    let mut consumed = lower.clone();
+    if let Some(cap) = size_regex().captures(&lower) {
+        let num: f64 = cap[1].parse().unwrap_or(0.0);
+        let mult: f64 = match &cap[2] {
+            "gb" => 1_073_741_824.0,
+            "mb" => 1_048_576.0,
+            "kb" => 1024.0,
+            _ => 1.0,
+        };
+        let bytes = (num * mult) as u64;
+        qf.min_size_bytes = Some(bytes);
+        qf.chips.push(ParsedFilterChip {
+            id: "size-min".into(),
+            kind: "size".into(),
+            label: format!("> {} {}", &cap[1], cap[2].to_ascii_uppercase()),
+            raw: cap[0].to_string(),
+        });
+        consumed = consumed.replace(&cap[0], " ");
+    }
+
+    // Date filter: "today", "last week", "last month"
+    if consumed.contains("today") {
+        qf.max_age_days = Some(1);
+        qf.chips.push(ParsedFilterChip {
+            id: "date-today".into(),
+            kind: "date".into(),
+            label: "Today".into(),
+            raw: "today".into(),
+        });
+        consumed = consumed.replace("today", " ");
+    } else if consumed.contains("last week") || consumed.contains("past week") {
+        qf.max_age_days = Some(7);
+        qf.chips.push(ParsedFilterChip {
+            id: "date-week".into(),
+            kind: "date".into(),
+            label: "Last 7 days".into(),
+            raw: "last week".into(),
+        });
+        consumed = consumed.replace("last week", " ").replace("past week", " ");
+    } else if consumed.contains("last month") || consumed.contains("past month") {
+        qf.max_age_days = Some(30);
+        qf.chips.push(ParsedFilterChip {
+            id: "date-month".into(),
+            kind: "date".into(),
+            label: "Last 30 days".into(),
+            raw: "last month".into(),
+        });
+        consumed = consumed.replace("last month", " ").replace("past month", " ");
+    }
+
+    // Source filter: "from slack", "from chrome", "from gmail"
+    if let Some(cap) = source_regex().captures(&consumed.clone()) {
+        qf.source_contains = Some(cap[1].to_string());
+        qf.chips.push(ParsedFilterChip {
+            id: format!("src-{}", &cap[1]),
+            kind: "source".into(),
+            label: format!("Source: {}", &cap[1]),
+            raw: cap[0].to_string(),
+        });
+        consumed = consumed.replace(&cap[0], " ");
+    }
+
+    // Friendly type keywords
+    for (words, exts, label) in type_regexes() {
+        for (w, re) in words {
+            if re.is_match(&consumed) {
+                for e in *exts {
+                    if !qf.extensions.contains(&e.to_string()) {
+                        qf.extensions.push(e.to_string());
+                    }
+                }
+                qf.chips.push(ParsedFilterChip {
+                    id: format!("type-{}", label.to_ascii_lowercase()),
+                    kind: "type".into(),
+                    label: (*label).to_string(),
+                    raw: (*w).to_string(),
+                });
+                consumed = re.replace_all(&consumed, " ").to_string();
+                break;
+            }
+        }
+    }
+
+    // Drop connector noise words only when structured filters were parsed
+    let has_structured = !qf.chips.is_empty();
+    for word in consumed.split_whitespace() {
+        if has_structured
+            && matches!(
+                word,
+                "from" | "in" | "the" | "and" | "files" | "file" | "with" | "over"
+            )
+        {
+            continue;
+        }
+        qf.text_terms.push(word.to_string());
+        qf.chips.push(ParsedFilterChip {
+            id: format!("txt-{}", word),
+            kind: "text".into(),
+            label: format!("\"{}\"", word),
+            raw: word.to_string(),
+        });
+    }
+
+    qf
+}
+
+fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
+    if is_symlink {
+        return "Symlink".into();
+    }
+    if is_dir {
+        return "Folder".into();
+    }
+    match ext.to_ascii_lowercase().as_str() {
+        "pdf" => "PDF Document".into(),
+        "png" | "jpg" | "jpeg" | "heic" | "webp" | "svg" => "Image".into(),
+        "mp4" | "mov" | "mkv" | "webm" => "Video".into(),
+        "mp3" | "wav" | "flac" | "m4a" => "Audio".into(),
+        "dmg" | "pkg" | "iso" => "Installer".into(),
+        "zip" | "tar" | "gz" | "7z" => "Archive".into(),
+        "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "swift" | "go" | "json" | "toml" | "yaml" => {
+            "Source Code".into()
+        }
+        "md" | "txt" | "rtf" => "Text Document".into(),
+        "app" => "Application".into(),
+        "" => "File".into(),
+        other => format!("{} File", other.to_ascii_uppercase()),
+    }
+}
+
+fn build_finder_entry(
+    path: &Path,
+    name: String,
+    scan_index: Option<&ScanIndex>,
+    query_filter: &QueryFilter,
+    tag_color: Option<u8>,
+    now_ms: i64,
+    include_hidden: bool,
+) -> Option<FinderEntry> {
+    let is_hidden = name.starts_with('.');
+    if is_hidden && !include_hidden {
+        return None;
+    }
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    let is_symlink = meta.file_type().is_symlink();
+    let is_dir = !is_symlink && meta.is_dir();
+    let is_alias = !is_symlink && is_macos_alias(path);
+    let p_str = path.to_string_lossy().to_string();
+
+    let mut size = if is_dir { 0 } else { meta.st_size() };
+    let mut allocated = if is_dir { 0 } else { meta.st_blocks() * 512 };
+    let mut size_is_estimated = is_dir;
+    if let Some(idx) = scan_index {
+        if let Some(&nid) = idx.path_to_id.get(&p_str) {
+            let n = &idx.nodes[nid];
+            size = n.logical_size;
+            allocated = n.allocated_size;
+            size_is_estimated = false;
+        }
+    }
+
+    let modified_ms = time_ms(meta.modified());
+    let created_ms = time_ms(meta.created());
+    let ext = if is_dir {
+        String::new()
+    } else {
+        path.extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
+    };
+
+    if !query_filter.extensions.is_empty() && !query_filter.extensions.contains(&ext) {
+        return None;
+    }
+    if let Some(min_sz) = query_filter.min_size_bytes {
+        if allocated.max(size) < min_sz {
+            return None;
+        }
+    }
+    if let Some(max_days) = query_filter.max_age_days {
+        if modified_ms > 0 && now_ms - modified_ms > max_days * DAY_MS {
+            return None;
+        }
+    }
+    let where_froms = if !is_dir && p_str.to_ascii_lowercase().contains("/downloads/") {
+        get_where_froms(&p_str)
+    } else {
+        Vec::new()
+    };
+    if let Some(ref src) = query_filter.source_contains {
+        if !where_froms
+            .iter()
+            .any(|w| w.to_ascii_lowercase().contains(src))
+        {
+            return None;
+        }
+    }
+    if !query_filter.text_terms.is_empty() {
+        let nl = name.to_ascii_lowercase();
+        if !query_filter.text_terms.iter().all(|t| nl.contains(t)) {
+            return None;
+        }
+    }
+
+    let tags = get_finder_tags(&p_str);
+    if let Some(color) = tag_color {
+        if !tags.iter().any(|t| t.color_index == color) {
+            return None;
+        }
+    }
+
+    let (risk_tier, risk_reason) = classify_node_risk(path, is_dir, size);
+    let symlink_target = if is_symlink {
+        std::fs::read_link(path)
+            .ok()
+            .map(|t| t.to_string_lossy().to_string())
+    } else {
+        None
+    };
+
+    Some(FinderEntry {
+        name,
+        path: p_str,
+        is_dir,
+        is_symlink,
+        is_alias,
+        is_hidden,
+        size,
+        allocated_size: allocated,
+        size_is_estimated,
+        modified_ms,
+        created_ms,
+        kind: kind_label(is_dir, is_symlink, &ext),
+        extension: ext,
+        permissions: format_mode(meta.st_mode()),
+        risk_tier,
+        risk_reason,
+        tags,
+        where_froms,
+        symlink_target,
+    })
+}
+
+pub fn list_directory(
+    req: FinderListRequest,
+    scan_index: Option<&ScanIndex>,
+) -> Result<FinderListResponse> {
+    let query_filter = req
+        .query
+        .as_deref()
+        .map(parse_natural_query)
+        .unwrap_or_default();
+    let now_ms = Utc::now().timestamp_millis();
+
+    // Virtual Tag smart folder (matches macOS Finder sidebar Tags)
+    if let Some(color_str) = req.path.strip_prefix("harbor://tag/") {
+        let target_color = color_str.parse::<u8>().ok().or(req.tag_color);
+        let mut candidate_paths: Vec<PathBuf> = Vec::new();
+        let mut seen = HashSet::new();
+
+        // Instant macOS Spotlight lookup for tagged files across the user's home directory
+        if let Some(home) = dirs::home_dir() {
+            if let Ok(out) = Command::new("mdfind")
+                .args(["-onlyin", &home.to_string_lossy(), "kMDItemUserTags == '*'"])
+                .output()
+            {
+                if out.status.success() {
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    for line in stdout.lines().take(500) {
+                        let trimmed = line.trim();
+                        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+                            candidate_paths.push(PathBuf::from(trimmed));
+                        }
+                    }
+                }
+            }
+            // Fallback scan of common user folders in case Spotlight indexing lags behind a freshly written xattr
+            for dir in [
+                home.clone(),
+                home.join("Desktop"),
+                home.join("Documents"),
+                home.join("Downloads"),
+                home.join("Pictures"),
+            ] {
+                if let Ok(read) = std::fs::read_dir(&dir) {
+                    for item in read.flatten() {
+                        let p = item.path();
+                        let s = p.to_string_lossy().to_string();
+                        if seen.insert(s) {
+                            candidate_paths.push(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut entries = Vec::new();
+        for path in candidate_paths {
+            let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                continue;
+            };
+            if let Some(entry) = build_finder_entry(
+                &path,
+                name,
+                scan_index,
+                &query_filter,
+                target_color,
+                now_ms,
+                req.include_hidden,
+            ) {
+                entries.push(entry);
+            }
+        }
+        let sort_by = req.sort_by.unwrap_or(SortField::Name);
+        let sort_asc = req.sort_asc.unwrap_or(sort_by == SortField::Name || sort_by == SortField::Kind);
+        sort_entries(&mut entries, sort_by, sort_asc);
+        let total_entries = entries.len();
+        let offset = req.offset.unwrap_or(0);
+        let limit = req.limit.unwrap_or(500).clamp(1, 5000);
+        let paged = entries.into_iter().skip(offset).take(limit).collect();
+        return Ok(FinderListResponse {
+            path: req.path,
+            parent_path: None,
+            entries: paged,
+            total_entries,
+            parsed_chips: query_filter.chips,
+            folder_known_total_size: None,
+        });
+    }
+
+    // Virtual Recents view (matches macOS Finder Recents sidebar item)
+    if req.path == "harbor://recents" {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let roots = [
+            home.join("Desktop"),
+            home.join("Documents"),
+            home.join("Downloads"),
+            home.join("Pictures"),
+        ];
+        let mut entries = Vec::new();
+        let mut seen = HashSet::new();
+        for dir in roots {
+            let Ok(read) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for item in read.flatten() {
+                let path = item.path();
+                if item.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                    continue;
+                }
+                let p_str = path.to_string_lossy().to_string();
+                if !seen.insert(p_str) {
+                    continue;
+                }
+                let name = item.file_name().to_string_lossy().to_string();
+                if let Some(entry) = build_finder_entry(
+                    &path,
+                    name,
+                    scan_index,
+                    &query_filter,
+                    req.tag_color,
+                    now_ms,
+                    req.include_hidden,
+                ) {
+                    entries.push(entry);
+                }
+            }
+        }
+        let sort_by = req.sort_by.unwrap_or(SortField::Modified);
+        let sort_asc = req.sort_asc.unwrap_or(false);
+        sort_entries(&mut entries, sort_by, sort_asc);
+        let total_entries = entries.len();
+        let offset = req.offset.unwrap_or(0);
+        let limit = req.limit.unwrap_or(200).clamp(1, 5000);
+        let paged = entries.into_iter().skip(offset).take(limit).collect();
+        return Ok(FinderListResponse {
+            path: "harbor://recents".into(),
+            parent_path: None,
+            entries: paged,
+            total_entries,
+            parsed_chips: query_filter.chips,
+            folder_known_total_size: None,
+        });
+    }
+
+    let raw_req_path = if req.path.trim().is_empty() {
+        "~"
+    } else {
+        req.path.as_str()
+    };
+    let expanded = expand_tilde(raw_req_path);
+    let normalized = if expanded.len() > 1 {
+        expanded.trim_end_matches('/').to_string()
+    } else {
+        expanded
+    };
+    let dir = PathBuf::from(&normalized);
+    if !dir.exists() {
+        return Err(anyhow!("Directory does not exist: {}", normalized));
+    }
+    let dir_str = dir.to_string_lossy().to_string();
+    let parent_path = dir.parent().map(|p| p.to_string_lossy().to_string());
+
+    let mut entries = Vec::new();
+    let read = std::fs::read_dir(&dir)
+        .map_err(|e| anyhow!("Cannot read {}: {}", normalized, e))?;
+
+    for item in read.flatten() {
+        let path = item.path();
+        let name = item.file_name().to_string_lossy().to_string();
+        if let Some(entry) = build_finder_entry(
+            &path,
+            name,
+            scan_index,
+            &query_filter,
+            req.tag_color,
+            now_ms,
+            req.include_hidden,
+        ) {
+            entries.push(entry);
+        }
+    }
+
+    let sort_by = req.sort_by.unwrap_or(SortField::Name);
+    let sort_asc = req.sort_asc.unwrap_or(sort_by == SortField::Name || sort_by == SortField::Kind);
+    sort_entries(&mut entries, sort_by, sort_asc);
+
+    let total_entries = entries.len();
+    let offset = req.offset.unwrap_or(0);
+    let limit = req.limit.unwrap_or(2000).clamp(1, 5000);
+    let paged = entries.into_iter().skip(offset).take(limit).collect();
+    let folder_known_total_size = scan_index.and_then(|idx| {
+        idx.path_to_id
+            .get(&dir_str)
+            .copied()
+            .map(|nid| idx.nodes[nid].allocated_size.max(idx.nodes[nid].logical_size))
+    });
+
+    Ok(FinderListResponse {
+        path: dir_str,
+        parent_path,
+        entries: paged,
+        total_entries,
+        parsed_chips: query_filter.chips,
+        folder_known_total_size,
+    })
+}
+
+fn sort_entries(entries: &mut [FinderEntry], sort_by: SortField, sort_asc: bool) {
+    entries.sort_by(|a, b| {
+        let ord = match sort_by {
+            SortField::Size => a
+                .allocated_size
+                .max(a.size)
+                .cmp(&b.allocated_size.max(b.size)),
+            SortField::LogicalSize => a.size.cmp(&b.size),
+            SortField::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortField::Modified => a.modified_ms.cmp(&b.modified_ms),
+            SortField::Kind => a
+                .kind
+                .to_lowercase()
+                .cmp(&b.kind.to_lowercase())
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+            SortField::Files => a.is_dir.cmp(&b.is_dir).then_with(|| a.name.cmp(&b.name)),
+        };
+        if sort_asc { ord } else { ord.reverse() }
+    });
+}
+
+fn transform_case(stem: &str, mode: &str) -> String {
+    match mode {
+        "lower" => stem.to_lowercase(),
+        "upper" => stem.to_uppercase(),
+        "title" => stem
+            .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut ch = w.chars();
+                match ch.next() {
+                    Some(first) => format!("{}{}", first.to_uppercase(), ch.as_str().to_lowercase()),
+                    None => String::new(),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+        "kebab" => stem
+            .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("-"),
+        "snake" => stem
+            .split(|c: char| c.is_whitespace() || c == '_' || c == '-')
+            .filter(|w| !w.is_empty())
+            .map(|w| w.to_lowercase())
+            .collect::<Vec<_>>()
+            .join("_"),
+        _ => stem.to_string(),
+    }
+}
+
+pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePreview {
+    let compiled_re = match rule {
+        RenameRule::Regex {
+            pattern,
+            case_insensitive,
+            ..
+        } => {
+            if pattern.is_empty() {
+                return RenamePreview {
+                    valid: false,
+                    error: Some("Regex pattern cannot be empty".into()),
+                    items: Vec::new(),
+                    changed_count: 0,
+                    conflict_count: 0,
+                };
+            }
+            match RegexBuilder::new(pattern)
+                .case_insensitive(*case_insensitive)
+                .build()
+            {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    return RenamePreview {
+                        valid: false,
+                        error: Some(format!("Invalid regex: {}", e)),
+                        items: Vec::new(),
+                        changed_count: 0,
+                        conflict_count: 0,
+                    };
+                }
+            }
+        }
+        _ => None,
+    };
+
+    let mut target_counts: HashMap<String, usize> = HashMap::new();
+    let mut items = Vec::with_capacity(paths.len());
+
+    for (idx, raw) in paths.iter().enumerate() {
+        let p = Path::new(raw);
+        let original_name = p
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| raw.clone());
+        let parent = p.parent().unwrap_or_else(|| Path::new("/"));
+        let protected_blocked = is_protected_path(p).is_some();
+
+        let (stem, ext) = if p.is_dir() {
+            (original_name.clone(), String::new())
+        } else {
+            let s = p
+                .file_stem()
+                .map(|x| x.to_string_lossy().to_string())
+                .unwrap_or_else(|| original_name.clone());
+            let e = p
+                .extension()
+                .map(|x| format!(".{}", x.to_string_lossy()))
+                .unwrap_or_default();
+            (s, e)
+        };
+
+        let new_name = match rule {
+            RenameRule::Regex { replacement, .. } => {
+                if let Some(ref re) = compiled_re {
+                    re.replace_all(&original_name, replacement.as_str()).to_string()
+                } else {
+                    original_name.clone()
+                }
+            }
+            RenameRule::Sequential {
+                prefix,
+                start,
+                padding,
+                suffix,
+            } => {
+                let num = start.saturating_add(idx as u32);
+                let width = (*padding).clamp(1, 8);
+                format!("{}{:0width$}{}{}", prefix, num, suffix, ext, width = width)
+            }
+            RenameRule::Case { mode } => format!("{}{}", transform_case(&stem, mode), ext),
+            RenameRule::Affix { prefix, suffix } => {
+                format!("{}{}{}{}", prefix, stem, suffix, ext)
+            }
+        };
+
+        let invalid_name =
+            new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains('/');
+        let new_path = parent.join(&new_name).to_string_lossy().to_string();
+        let changed = new_name != original_name;
+        *target_counts.entry(new_path.to_ascii_lowercase()).or_insert(0) += 1;
+
+        items.push(RenamePreviewItem {
+            original_path: raw.clone(),
+            original_name,
+            new_name,
+            new_path,
+            changed,
+            conflict: false,
+            protected_blocked,
+            error: if invalid_name {
+                Some("Filename cannot be empty or contain '/'".into())
+            } else if protected_blocked {
+                Some("Protected path cannot be renamed".into())
+            } else {
+                None
+            },
+        });
+    }
+
+    let original_set_lower: HashSet<String> = paths.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let mut changed_count = 0usize;
+    let mut conflict_count = 0usize;
+    for item in &mut items {
+        let lower_new = item.new_path.to_ascii_lowercase();
+        let dup_target = target_counts.get(&lower_new).copied().unwrap_or(0) > 1;
+        // On case-insensitive macOS APFS, case-only renames (foo.txt -> FOO.txt) share the same inode and are NOT conflicts
+        let exists_outside = item.changed
+            && !original_set_lower.contains(&lower_new)
+            && Path::new(&item.new_path).exists();
+        if dup_target || exists_outside {
+            item.conflict = true;
+            item.error = Some("Destination filename conflict".into());
+            conflict_count += 1;
+        }
+        if item.changed {
+            changed_count += 1;
+        }
+    }
+
+    RenamePreview {
+        valid: conflict_count == 0 && items.iter().all(|i| !i.protected_blocked && i.error.is_none()),
+        error: if conflict_count > 0 {
+            Some(format!("{} filename collision(s) detected", conflict_count))
+        } else {
+            None
+        },
+        items,
+        changed_count,
+        conflict_count,
+    }
+}
+
+pub fn execute_batch_rename(paths: &[String], rule: &RenameRule) -> RenameResult {
+    let preview = compute_rename_preview(paths, rule);
+    if !preview.valid {
+        return RenameResult {
+            renamed_count: 0,
+            failed_count: preview.items.len(),
+            errors: vec![preview
+                .error
+                .clone()
+                .unwrap_or_else(|| "Rename validation failed".into())],
+            preview,
+        };
+    }
+
+    let mut renamed = 0usize;
+    let mut failed = 0usize;
+    let mut errors = Vec::new();
+    for item in &preview.items {
+        if !item.changed {
+            continue;
+        }
+        match std::fs::rename(&item.original_path, &item.new_path) {
+            Ok(()) => renamed += 1,
+            Err(e) => {
+                failed += 1;
+                errors.push(format!("{}: {}", item.original_name, e));
+            }
+        }
+    }
+
+    RenameResult {
+        renamed_count: renamed,
+        failed_count: failed,
+        errors,
+        preview,
+    }
+}
+
+pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
+    let dest = PathBuf::from(expand_tilde(target_dir));
+    if !dest.is_dir() {
+        return Err(anyhow!("Destination is not a directory: {}", target_dir));
+    }
+    let dest_canon = std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
+    let mut moved = 0usize;
+    for src in sources {
+        let p = Path::new(src);
+        if let Some(reason) = is_protected_path(p) {
+            return Err(anyhow!("Protected path blocked: {}", reason));
+        }
+        if let Ok(src_canon) = std::fs::canonicalize(p) {
+            if dest_canon == src_canon || dest_canon.starts_with(&src_canon) {
+                return Err(anyhow!("Cannot move a folder into itself"));
+            }
+        }
+        let name = p.file_name().ok_or_else(|| anyhow!("Invalid source path"))?;
+        let target = dest.join(name);
+        if target == p {
+            continue;
+        }
+        if target.exists() {
+            return Err(anyhow!("Destination already exists: {}", target.display()));
+        }
+        match std::fs::rename(p, &target) {
+            Ok(()) => {
+                moved += 1;
+            }
+            Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+                // Cross-volume move fallback (e.g., Macintosh HD -> external USB drive)
+                let meta = std::fs::symlink_metadata(p)?;
+                if meta.file_type().is_symlink() {
+                    let link_target = std::fs::read_link(p)?;
+                    std::os::unix::fs::symlink(link_target, &target)?;
+                    std::fs::remove_file(p)?;
+                } else if meta.is_dir() {
+                    copy_dir_recursive(p, &target)?;
+                    std::fs::remove_dir_all(p)?;
+                } else {
+                    std::fs::copy(p, &target)?;
+                    std::fs::remove_file(p)?;
+                }
+                moved += 1;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    Ok(moved)
+}
+
+pub fn create_entry(parent_dir: &str, name: &str, is_dir: bool) -> Result<String> {
+    let trimmed = name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
+        return Err(anyhow!("Invalid entry name"));
+    }
+    let target = PathBuf::from(expand_tilde(parent_dir)).join(trimmed);
+    if let Some(reason) = is_protected_path(&target) {
+        return Err(anyhow!("Protected path blocked: {}", reason));
+    }
+    if target.exists() {
+        return Err(anyhow!("Already exists: {}", target.display()));
+    }
+    if is_dir {
+        std::fs::create_dir(&target)?;
+    } else {
+        std::fs::File::create(&target)?;
+    }
+    Ok(target.to_string_lossy().to_string())
+}
+
+fn is_same_inode(a: &Path, b: &Path) -> bool {
+    match (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) {
+        (Ok(ma), Ok(mb)) => ma.st_dev() == mb.st_dev() && ma.st_ino() == mb.st_ino(),
+        _ => false,
+    }
+}
+
+pub fn rename_item(path: &str, new_name: &str) -> Result<String> {
+    let trimmed = new_name.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
+        return Err(anyhow!("Filename cannot be empty or contain '/'"));
+    }
+    let src = Path::new(path);
+    if let Some(reason) = is_protected_path(src) {
+        return Err(anyhow!("Protected path blocked: {}", reason));
+    }
+    let parent = src.parent().ok_or_else(|| anyhow!("Cannot rename root"))?;
+    let dest = parent.join(trimmed);
+    if dest == src {
+        return Ok(path.to_string());
+    }
+    // Allow case-only renames on case-insensitive macOS APFS (same dev+ino)
+    if dest.exists() && !is_same_inode(src, &dest) {
+        return Err(anyhow!("An item named '{}' already exists", trimmed));
+    }
+    std::fs::rename(src, &dest)?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_symlink() {
+            let link_target = std::fs::read_link(entry.path())?;
+            std::os::unix::fs::symlink(link_target, &dst_path)?;
+        } else if ty.is_dir() {
+            copy_dir_recursive(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
+    let mut created = Vec::new();
+    for raw in sources {
+        let src = Path::new(raw);
+        if let Some(reason) = is_protected_path(src) {
+            return Err(anyhow!("Protected path blocked: {}", reason));
+        }
+        let parent = src.parent().ok_or_else(|| anyhow!("Invalid source path"))?;
+        let meta = std::fs::symlink_metadata(src)?;
+        let is_symlink = meta.file_type().is_symlink();
+        let is_dir = !is_symlink && meta.is_dir();
+        let stem = if is_dir || is_symlink {
+            src.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "item".into())
+        } else {
+            src.file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into())
+        };
+        let ext = if is_dir || is_symlink {
+            String::new()
+        } else {
+            src.extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default()
+        };
+
+        let mut candidate = parent.join(format!("{} copy{}", stem, ext));
+        let mut n = 2u32;
+        while candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
+            candidate = parent.join(format!("{} copy {}{}", stem, n, ext));
+            n += 1;
+        }
+        if is_symlink {
+            let link_target = std::fs::read_link(src)?;
+            std::os::unix::fs::symlink(link_target, &candidate)?;
+        } else if is_dir {
+            copy_dir_recursive(src, &candidate)?;
+        } else {
+            std::fs::copy(src, &candidate)?;
+        }
+        created.push(candidate.to_string_lossy().to_string());
+    }
+    Ok(created)
+}
+
+fn encode_base64(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((triple >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(triple & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
+    let p = Path::new(path);
+    let meta = std::fs::symlink_metadata(p)?;
+    if meta.is_dir() || meta.file_type().is_symlink() {
+        return Ok(FilePreviewPayload {
+            path: path.to_string(),
+            kind: "none".into(),
+            mime_type: None,
+            data_url: None,
+            text_snippet: None,
+            truncated: false,
+        });
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let img_mime = match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        "svg" => Some("image/svg+xml"),
+        _ => None,
+    };
+    if let Some(mime) = img_mime {
+        const MAX_IMG: u64 = 6 * 1024 * 1024;
+        if meta.st_size() <= MAX_IMG {
+            let bytes = std::fs::read(p)?;
+            let b64 = encode_base64(&bytes);
+            return Ok(FilePreviewPayload {
+                path: path.to_string(),
+                kind: "image".into(),
+                mime_type: Some(mime.into()),
+                data_url: Some(format!("data:{};base64,{}", mime, b64)),
+                text_snippet: None,
+                truncated: false,
+            });
+        }
+    }
+
+    let fname_l = p
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let is_text = matches!(
+        ext.as_str(),
+        "txt"
+            | "md"
+            | "markdown"
+            | "json"
+            | "toml"
+            | "yaml"
+            | "yml"
+            | "xml"
+            | "csv"
+            | "ts"
+            | "tsx"
+            | "js"
+            | "jsx"
+            | "mjs"
+            | "cjs"
+            | "rs"
+            | "py"
+            | "go"
+            | "swift"
+            | "c"
+            | "h"
+            | "cpp"
+            | "css"
+            | "html"
+            | "sh"
+            | "zsh"
+            | "env"
+            | "log"
+            | "sql"
+            | "gitignore"
+    ) || matches!(
+        fname_l.as_str(),
+        "readme" | "license" | "makefile" | "dockerfile" | ".gitignore" | ".env" | ".zshrc" | ".bashrc"
+    );
+    if is_text {
+        const MAX_TEXT: usize = 6144;
+        let mut f = std::fs::File::open(p)?;
+        let mut buf = vec![0u8; MAX_TEXT];
+        let n = f.read(&mut buf)?;
+        buf.truncate(n);
+        let snippet = String::from_utf8_lossy(&buf).to_string();
+        return Ok(FilePreviewPayload {
+            path: path.to_string(),
+            kind: "text".into(),
+            mime_type: Some("text/plain".into()),
+            data_url: None,
+            text_snippet: Some(snippet),
+            truncated: meta.st_size() > n as u64,
+        });
+    }
+
+    Ok(FilePreviewPayload {
+        path: path.to_string(),
+        kind: "none".into(),
+        mime_type: None,
+        data_url: None,
+        text_snippet: None,
+        truncated: false,
+    })
+}

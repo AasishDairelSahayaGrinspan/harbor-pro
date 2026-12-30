@@ -1,0 +1,147 @@
+import type { ReactNode } from "react";
+import {
+  RiDeleteBinLine,
+  RiEditLine,
+  RiEyeLine,
+  RiFileCopy2Line,
+  RiFileCopyLine,
+  RiFolderOpenLine,
+  RiInformationLine,
+  RiPieChart2Line,
+  RiPriceTag3Line,
+  RiShareBoxLine,
+  RiTerminalBoxLine,
+} from "@remixicon/react";
+import {
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuSubmenu,
+  ContextMenuTrigger,
+} from "@/components/base/context-menu/context-menu";
+import { FINDER_TAG_COLORS } from "@/lib/format";
+import { cx } from "@/utils/cx";
+import type { FinderEntry } from "@shared/types";
+
+export interface FinderItemActions {
+  onOpen: (entry: FinderEntry) => void;
+  onQuickLook: (entry: FinderEntry) => void;
+  onGetInfo: (entry: FinderEntry) => void;
+  onRename: (entry: FinderEntry) => void;
+  onBatchRename: (entry: FinderEntry) => void;
+  onDuplicate: (entry: FinderEntry) => void;
+  onCopyPath: (entry: FinderEntry) => void;
+  onToggleTag: (entry: FinderEntry, tagLabel: string, colorIndex: number) => void;
+  onScanFolder: (entry: FinderEntry) => void;
+  onOpenTerminal: (entry: FinderEntry) => void;
+  onRevealInFinder: (entry: FinderEntry) => void;
+  onMoveToTrash: (entry: FinderEntry) => void;
+}
+
+export function FinderContextMenu({
+  entry,
+  actions,
+  children,
+}: {
+  entry: FinderEntry;
+  actions: FinderItemActions;
+  children: ReactNode;
+}) {
+  const isProtected = entry.riskTier === "protected";
+
+  return (
+    <ContextMenuTrigger>
+      {children}
+      <ContextMenu
+        aria-label={`Actions for ${entry.name}`}
+        onAction={(key) => {
+          const k = String(key);
+          if (k === "open") actions.onOpen(entry);
+          else if (k === "quick-look") actions.onQuickLook(entry);
+          else if (k === "get-info") actions.onGetInfo(entry);
+          else if (k === "rename") actions.onRename(entry);
+          else if (k === "batch-rename") actions.onBatchRename(entry);
+          else if (k === "duplicate") actions.onDuplicate(entry);
+          else if (k === "copy-path") actions.onCopyPath(entry);
+          else if (k === "scan-folder") actions.onScanFolder(entry);
+          else if (k === "terminal") actions.onOpenTerminal(entry);
+          else if (k === "reveal") actions.onRevealInFinder(entry);
+          else if (k === "trash") actions.onMoveToTrash(entry);
+          else if (k.startsWith("tag:")) {
+            const colorIdx = Number(k.slice(4));
+            const found = FINDER_TAG_COLORS.find((c) => c.index === colorIdx);
+            if (found) actions.onToggleTag(entry, found.label, found.index);
+          }
+        }}
+      >
+        <ContextMenuItem id="open" icon={RiFolderOpenLine} shortcut="⌘O">
+          Open
+        </ContextMenuItem>
+        <ContextMenuItem id="quick-look" icon={RiEyeLine} shortcut="Space">
+          Quick Look
+        </ContextMenuItem>
+        <ContextMenuItem id="get-info" icon={RiInformationLine} shortcut="⌘I">
+          Get Info
+        </ContextMenuItem>
+
+        <ContextMenuSeparator />
+
+        <ContextMenuItem id="rename" icon={RiEditLine} shortcut="⌘R" isDisabled={isProtected}>
+          Rename
+        </ContextMenuItem>
+        <ContextMenuItem id="batch-rename" icon={RiEditLine} isDisabled={isProtected}>
+          Batch Rename…
+        </ContextMenuItem>
+        <ContextMenuItem id="duplicate" icon={RiFileCopy2Line} shortcut="⌘D" isDisabled={isProtected}>
+          Duplicate
+        </ContextMenuItem>
+        <ContextMenuItem id="copy-path" icon={RiFileCopyLine} shortcut="⌥⌘C">
+          Copy Path
+        </ContextMenuItem>
+
+        <ContextMenuSeparator />
+
+        <ContextMenuSubmenu label="Tags" icon={RiPriceTag3Line}>
+          {FINDER_TAG_COLORS.map((c) => {
+            const hasTag = entry.tags.some((t) => t.colorIndex === c.index);
+            return (
+              <ContextMenuItem key={c.index} id={`tag:${c.index}`} textValue={c.label}>
+                <span className="inline-flex items-center gap-2">
+                  <span className={cx("size-2.5 rounded-full", c.dotClass)} />
+                  <span>{c.label}</span>
+                  {hasTag && (
+                    <span className="text-caption-1-medium text-accent-600">•</span>
+                  )}
+                </span>
+              </ContextMenuItem>
+            );
+          })}
+        </ContextMenuSubmenu>
+
+        {entry.isDir && (
+          <ContextMenuItem id="scan-folder" icon={RiPieChart2Line}>
+            Scan Folder in Disk Map
+          </ContextMenuItem>
+        )}
+        <ContextMenuItem id="terminal" icon={RiTerminalBoxLine} shortcut="⌥⌘T">
+          Open in Terminal
+        </ContextMenuItem>
+        <ContextMenuItem id="reveal" icon={RiShareBoxLine}>
+          Reveal in macOS Finder
+        </ContextMenuItem>
+
+        <ContextMenuSeparator />
+
+        <ContextMenuItem
+          id="trash"
+          icon={RiDeleteBinLine}
+          shortcut="⌘⌫"
+          variant="danger"
+          isDisabled={isProtected}
+        >
+          {isProtected ? "Protected by Harbor" : "Move to Bin"}
+        </ContextMenuItem>
+      </ContextMenu>
+    </ContextMenuTrigger>
+  );
+}

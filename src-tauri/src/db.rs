@@ -1,0 +1,263 @@
+use crate::models::{AuditItemRecord, CleanupBatch, DeletionMode, RiskTier};
+use anyhow::{Context, Result};
+use chrono::Utc;
+use rusqlite::{params, Connection};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    pub fn open_default() -> Result<Self> {
+        let base = dirs::data_local_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let dir = base.join("com.harborpro.app");
+        std::fs::create_dir_all(&dir)
+            .with_context(|| format!("failed to create app data dir {}", dir.display()))?;
+        Self::open_at(&dir.join("harbor_pro.sqlite"))
+    }
+
+    pub fn open_at(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)
+            .with_context(|| format!("failed to open sqlite db at {}", path.display()))?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.init_schema()?;
+        Ok(db)
+    }
+
+    fn init_schema(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS audit_batches (
+                id TEXT PRIMARY KEY,
+                timestamp_ms INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                label TEXT NOT NULL,
+                item_count INTEGER NOT NULL,
+                reclaimed_bytes INTEGER NOT NULL,
+                restored INTEGER NOT NULL DEFAULT 0,
+                restored_at_ms INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_items (
+                id TEXT PRIMARY KEY,
+                batch_id TEXT NOT NULL REFERENCES audit_batches(id) ON DELETE CASCADE,
+                original_path TEXT NOT NULL,
+                trash_path TEXT,
+                size_bytes INTEGER NOT NULL,
+                risk_tier TEXT NOT NULL,
+                restored INTEGER NOT NULL DEFAULT 0,
+                error TEXT
+            );
+            "#,
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_audit_batch(&self, batch: &CleanupBatch) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mode_str = match batch.mode {
+            DeletionMode::MoveToTrash => "MoveToTrash",
+            DeletionMode::PermanentDelete => "PermanentDelete",
+        };
+        tx.execute(
+            "INSERT INTO audit_batches (id, timestamp_ms, mode, label, item_count, reclaimed_bytes, restored, restored_at_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                batch.id,
+                batch.timestamp_ms,
+                mode_str,
+                batch.label,
+                batch.item_count as i64,
+                batch.reclaimed_bytes as i64,
+                if batch.restored { 1 } else { 0 },
+                batch.restored_at_ms,
+            ],
+        )?;
+        for item in &batch.items {
+            let tier_str = match item.risk_tier {
+                RiskTier::Safe => "safe",
+                RiskTier::Review => "review",
+                RiskTier::Protected => "protected",
+            };
+            tx.execute(
+                "INSERT INTO audit_items (id, batch_id, original_path, trash_path, size_bytes, risk_tier, restored, error)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    item.id,
+                    item.batch_id,
+                    item.original_path,
+                    item.trash_path,
+                    item.size_bytes as i64,
+                    tier_str,
+                    if item.restored { 1 } else { 0 },
+                    item.error,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_audit_batches(&self) -> Result<Vec<CleanupBatch>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp_ms, mode, label, item_count, reclaimed_bytes, restored, restored_at_ms
+             FROM audit_batches ORDER BY timestamp_ms DESC LIMIT 200",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            let mode_str: String = row.get(2)?;
+            let mode = if mode_str == "PermanentDelete" {
+                DeletionMode::PermanentDelete
+            } else {
+                DeletionMode::MoveToTrash
+            };
+            Ok(CleanupBatch {
+                id: row.get(0)?,
+                timestamp_ms: row.get(1)?,
+                mode,
+                label: row.get(3)?,
+                item_count: row.get::<_, i64>(4)? as usize,
+                reclaimed_bytes: row.get::<_, i64>(5)? as u64,
+                restored: row.get::<_, i64>(6)? != 0,
+                restored_at_ms: row.get(7)?,
+                items: Vec::new(),
+            })
+        })?;
+        let mut batches = Vec::new();
+        for b in rows {
+            batches.push(b?);
+        }
+
+        let mut item_stmt = conn.prepare(
+            "SELECT id, batch_id, original_path, trash_path, size_bytes, risk_tier, restored, error
+             FROM audit_items WHERE batch_id = ?1",
+        )?;
+        for batch in &mut batches {
+            let items = item_stmt
+                .query_map(params![batch.id], |row| {
+                    let tier_str: String = row.get(5)?;
+                    let risk_tier = match tier_str.as_str() {
+                        "safe" => RiskTier::Safe,
+                        "protected" => RiskTier::Protected,
+                        _ => RiskTier::Review,
+                    };
+                    Ok(AuditItemRecord {
+                        id: row.get(0)?,
+                        batch_id: row.get(1)?,
+                        original_path: row.get(2)?,
+                        trash_path: row.get(3)?,
+                        size_bytes: row.get::<_, i64>(4)? as u64,
+                        risk_tier,
+                        restored: row.get::<_, i64>(6)? != 0,
+                        error: row.get(7)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            batch.items = items;
+        }
+        Ok(batches)
+    }
+
+    pub fn get_audit_batch(&self, batch_id: &str) -> Result<Option<CleanupBatch>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, timestamp_ms, mode, label, item_count, reclaimed_bytes, restored, restored_at_ms
+             FROM audit_batches WHERE id = ?1",
+        )?;
+        let mut batch = match stmt.query_row(params![batch_id], |row| {
+            let mode_str: String = row.get(2)?;
+            let mode = if mode_str == "PermanentDelete" {
+                DeletionMode::PermanentDelete
+            } else {
+                DeletionMode::MoveToTrash
+            };
+            Ok(CleanupBatch {
+                id: row.get(0)?,
+                timestamp_ms: row.get(1)?,
+                mode,
+                label: row.get(3)?,
+                item_count: row.get::<_, i64>(4)? as usize,
+                reclaimed_bytes: row.get::<_, i64>(5)? as u64,
+                restored: row.get::<_, i64>(6)? != 0,
+                restored_at_ms: row.get(7)?,
+                items: Vec::new(),
+            })
+        }) {
+            Ok(b) => b,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+
+        let mut item_stmt = conn.prepare(
+            "SELECT id, batch_id, original_path, trash_path, size_bytes, risk_tier, restored, error
+             FROM audit_items WHERE batch_id = ?1",
+        )?;
+        batch.items = item_stmt
+            .query_map(params![batch.id], |row| {
+                let tier_str: String = row.get(5)?;
+                let risk_tier = match tier_str.as_str() {
+                    "safe" => RiskTier::Safe,
+                    "protected" => RiskTier::Protected,
+                    _ => RiskTier::Review,
+                };
+                Ok(AuditItemRecord {
+                    id: row.get(0)?,
+                    batch_id: row.get(1)?,
+                    original_path: row.get(2)?,
+                    trash_path: row.get(3)?,
+                    size_bytes: row.get::<_, i64>(4)? as u64,
+                    risk_tier,
+                    restored: row.get::<_, i64>(6)? != 0,
+                    error: row.get(7)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(Some(batch))
+    }
+
+    pub fn mark_items_restored(&self, batch_id: &str, restored_ids: &[String]) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        for id in restored_ids {
+            tx.execute(
+                "UPDATE audit_items SET restored = 1 WHERE id = ?1 AND batch_id = ?2",
+                params![id, batch_id],
+            )?;
+        }
+        let remaining: i64 = tx.query_row(
+            "SELECT COUNT(*) FROM audit_items WHERE batch_id = ?1 AND error IS NULL AND restored = 0",
+            params![batch_id],
+            |row| row.get(0),
+        )?;
+        if remaining == 0 {
+            let now = Utc::now().timestamp_millis();
+            tx.execute(
+                "UPDATE audit_batches SET restored = 1, restored_at_ms = ?1 WHERE id = ?2",
+                params![now, batch_id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+}

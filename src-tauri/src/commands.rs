@@ -1,0 +1,301 @@
+use crate::cleaner::{self, PendingConfirmToken};
+use crate::db::Database;
+use crate::duplicates;
+use crate::executor;
+use crate::finder;
+use crate::macos;
+use crate::models::*;
+use crate::scanner::{self, ScanControl, ScanIndex};
+use dashmap::DashMap;
+use std::process::Child;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, State};
+
+pub struct AppState {
+    pub db: Arc<Database>,
+    pub scans: Arc<DashMap<String, Arc<ScanIndex>>>,
+    pub scan_controls: Arc<DashMap<String, Arc<ScanControl>>>,
+    pub dup_results: Arc<DashMap<String, DuplicateScanResult>>,
+    pub confirm_tokens: Arc<DashMap<String, PendingConfirmToken>>,
+    pub ql_child: Mutex<Option<(String, Child)>>,
+}
+
+impl AppState {
+    pub fn new() -> anyhow::Result<Self> {
+        Ok(Self {
+            db: Arc::new(Database::open_default()?),
+            scans: Arc::new(DashMap::new()),
+            scan_controls: Arc::new(DashMap::new()),
+            dup_results: Arc::new(DashMap::new()),
+            confirm_tokens: Arc::new(DashMap::new()),
+            ql_child: Mutex::new(None),
+        })
+    }
+}
+
+#[tauri::command]
+pub fn start_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    target_path: String,
+    options: Option<ScanOptions>,
+) -> Result<String, String> {
+    scanner::start_scan_job(
+        app,
+        state.scans.clone(),
+        state.scan_controls.clone(),
+        target_path,
+        options.unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn pause_scan(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    if let Some(ctrl) = state.scan_controls.get(&job_id) {
+        ctrl.pause();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn resume_scan(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    if let Some(ctrl) = state.scan_controls.get(&job_id) {
+        ctrl.resume();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn cancel_scan(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    if let Some(ctrl) = state.scan_controls.get(&job_id) {
+        ctrl.cancel();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn get_tree_node(
+    state: State<'_, AppState>,
+    scan_id: String,
+    node_id: usize,
+    sort_by: Option<SortField>,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<PagedChildren, String> {
+    let idx = state
+        .scans
+        .get(&scan_id)
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
+    scanner::get_tree_node(
+        &idx,
+        node_id,
+        sort_by.unwrap_or(SortField::Size),
+        offset.unwrap_or(0),
+        limit.unwrap_or(100),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_treemap_buckets(
+    state: State<'_, AppState>,
+    scan_id: String,
+    root_node_id: Option<usize>,
+    depth: Option<usize>,
+    min_percent: Option<f64>,
+) -> Result<TreemapPayload, String> {
+    let idx = state
+        .scans
+        .get(&scan_id)
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
+    scanner::get_treemap_buckets(
+        &idx,
+        root_node_id.unwrap_or(0),
+        depth.unwrap_or(2),
+        min_percent.unwrap_or(1.5),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn run_cleanup_classifier(
+    state: State<'_, AppState>,
+    scan_id: String,
+    custom_rules: Option<Vec<CustomCleanupRule>>,
+) -> Result<CleanupReport, String> {
+    let idx = state
+        .scans
+        .get(&scan_id)
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
+    Ok(cleaner::run_cleanup_classifier(
+        &idx,
+        &custom_rules.unwrap_or_default(),
+    ))
+}
+
+#[tauri::command]
+pub fn preview_cleanup(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+) -> Result<DryRunSummary, String> {
+    Ok(cleaner::preview_cleanup(
+        &state.confirm_tokens,
+        &state.scans,
+        &paths,
+    ))
+}
+
+#[tauri::command]
+pub fn start_duplicate_scan(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    scan_id: String,
+    min_size_bytes: Option<u64>,
+) -> Result<String, String> {
+    let idx = state
+        .scans
+        .get(&scan_id)
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?
+        .clone();
+    duplicates::start_duplicate_scan_job(
+        app,
+        state.dup_results.clone(),
+        idx,
+        min_size_bytes.unwrap_or(1024 * 1024),
+    )
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn apply_smart_selection(
+    groups: Vec<DuplicateGroup>,
+    strategy: SmartSelectionStrategy,
+) -> Result<Vec<DuplicateGroup>, String> {
+    Ok(duplicates::apply_smart_selection(groups, strategy))
+}
+
+#[tauri::command]
+pub fn execute_cleanup(
+    state: State<'_, AppState>,
+    request: CleanupExecutionRequest,
+) -> Result<CleanupResult, String> {
+    executor::execute_cleanup(&state.db, &state.confirm_tokens, request)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_audit_history(state: State<'_, AppState>) -> Result<Vec<CleanupBatch>, String> {
+    state.db.list_audit_batches().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn restore_from_trash(
+    state: State<'_, AppState>,
+    batch_id: String,
+) -> Result<RestoreResult, String> {
+    executor::restore_from_trash(&state.db, &batch_id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn check_full_disk_access() -> PermissionStatus {
+    macos::check_full_disk_access()
+}
+
+#[tauri::command]
+pub fn open_fda_settings() -> Result<(), String> {
+    macos::open_fda_settings().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn trigger_quick_look(state: State<'_, AppState>, path: String) -> Result<(), String> {
+    macos::trigger_quick_look(&state.ql_child, &path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn reveal_in_finder(path: String) -> Result<(), String> {
+    macos::reveal_in_finder(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_with_default(path: String) -> Result<(), String> {
+    macos::open_with_default(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn open_in_terminal(path: String) -> Result<(), String> {
+    macos::open_in_terminal(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_finder_tags(path: String) -> Vec<FinderTag> {
+    macos::get_finder_tags(&path)
+}
+
+#[tauri::command]
+pub fn set_finder_tags(path: String, tags: Vec<FinderTag>) -> Result<(), String> {
+    macos::set_finder_tags(&path, tags).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn get_disk_volumes() -> Vec<VolumeInfo> {
+    macos::get_disk_volumes()
+}
+
+#[tauri::command]
+pub fn get_home_dir() -> String {
+    dirs::home_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_else(|| "/".into())
+}
+
+#[tauri::command]
+pub fn finder_list_directory(
+    state: State<'_, AppState>,
+    request: FinderListRequest,
+) -> Result<FinderListResponse, String> {
+    let idx = request
+        .scan_id
+        .as_ref()
+        .and_then(|id| state.scans.get(id).map(|r| r.clone()));
+    finder::list_directory(request, idx.as_deref()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn batch_rename_preview(paths: Vec<String>, rule: RenameRule) -> RenamePreview {
+    finder::compute_rename_preview(&paths, &rule)
+}
+
+#[tauri::command]
+pub fn batch_rename_execute(paths: Vec<String>, rule: RenameRule) -> RenameResult {
+    finder::execute_batch_rename(&paths, &rule)
+}
+
+#[tauri::command]
+pub fn finder_move_items(sources: Vec<String>, target_dir: String) -> Result<usize, String> {
+    finder::move_items(&sources, &target_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn finder_create_entry(
+    parent_dir: String,
+    name: String,
+    is_dir: bool,
+) -> Result<String, String> {
+    finder::create_entry(&parent_dir, &name, is_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn finder_rename_item(path: String, new_name: String) -> Result<String, String> {
+    finder::rename_item(&path, &new_name).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn finder_duplicate_items(sources: Vec<String>) -> Result<Vec<String>, String> {
+    finder::duplicate_items(&sources).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn finder_read_preview(path: String) -> Result<FilePreviewPayload, String> {
+    finder::read_file_preview(&path).map_err(|e| e.to_string())
+}
