@@ -114,12 +114,22 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
     return sorted;
   }, [apps, filterMode, query, sortBy]);
 
+  const counts = useMemo(() => {
+    let removable = 0;
+    let withData = 0;
+    for (const a of apps) {
+      if (!a.isSystemApp && !a.isSelf) removable += 1;
+      if (a.leftoversBytes > 0) withData += 1;
+    }
+    return { removable, withData };
+  }, [apps]);
+
   const stats: Stat[] = [
     {
       icon: RiApps2Line,
       label: "Installed apps",
       value: String(apps.length),
-      delta: `${apps.filter((a) => !a.isSystemApp && !a.isSelf).length} removable`,
+      delta: `${counts.removable} removable`,
       deltaColor: "neutral",
       tone: "blue",
       caption: "/Applications & ~/Applications",
@@ -166,9 +176,9 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                 }
               }}
             >
-              <SegmentedControlItem id="all">All</SegmentedControlItem>
-              <SegmentedControlItem id="removable">Removable</SegmentedControlItem>
-              <SegmentedControlItem id="with-data">With Data</SegmentedControlItem>
+              <SegmentedControlItem id="all">All ({apps.length})</SegmentedControlItem>
+              <SegmentedControlItem id="removable">Removable ({counts.removable})</SegmentedControlItem>
+              <SegmentedControlItem id="with-data">With Data ({counts.withData})</SegmentedControlItem>
             </SegmentedControl>
             <div className="w-48">
               <SearchField

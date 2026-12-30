@@ -1398,4 +1398,59 @@ mod tests {
         assert!(q_last.extensions.contains(&"pdf".to_string()));
         assert_eq!(q_last.text_terms, vec!["last".to_string()]);
     }
+
+    #[test]
+    fn preview_cleanup_skips_missing_paths_without_creating_zero_byte_items() {
+        let dir = TempDir::new().unwrap();
+        let existing = dir.path().join("cache.tmp");
+        fs::write(&existing, vec![b'c'; 2048]).unwrap();
+        let missing = dir.path().join("vanished.tmp");
+
+        let tokens = DashMap::new();
+        let scans = DashMap::new();
+        let summary = cleaner::preview_cleanup(
+            &tokens,
+            &scans,
+            &[
+                existing.to_string_lossy().to_string(),
+                missing.to_string_lossy().to_string(),
+            ],
+        );
+        assert_eq!(summary.item_count, 1);
+        assert_eq!(summary.items[0].name, "cache.tmp");
+        assert!(summary.total_logical_bytes >= 2048);
+    }
+
+    #[test]
+    fn cleanup_classifier_tie_breaks_items_deterministically_and_matches_mpkg() {
+        let dir = TempDir::new().unwrap();
+        fs::write(dir.path().join("zeta.mpkg"), vec![b'z'; 1_200_000]).unwrap();
+        fs::write(dir.path().join("alpha.mpkg"), vec![b'a'; 1_200_000]).unwrap();
+
+        let idx = scanner::scan_directory_sync(
+            "mpkg-tie-scan".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let report = cleaner::run_cleanup_classifier(&idx, &[]);
+        let group = report
+            .groups
+            .iter()
+            .find(|g| g.id == "installers")
+            .expect("installers group should contain .mpkg files");
+        assert_eq!(group.items.len(), 2);
+        assert_eq!(group.items[0].name, "alpha.mpkg");
+        assert_eq!(group.items[1].name, "zeta.mpkg");
+    }
+
+    #[test]
+    fn trigger_quick_look_errors_cleanly_on_missing_path() {
+        let ql = std::sync::Mutex::new(None);
+        let res = macos::trigger_quick_look(&ql, "/nonexistent/pier/missing-file.txt");
+        assert!(res.is_err());
+    }
 }

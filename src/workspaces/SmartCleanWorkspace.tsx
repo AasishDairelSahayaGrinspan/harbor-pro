@@ -229,16 +229,26 @@ export function SmartCleanWorkspace({
         {
           label: "Undo",
           onClick: () => {
-            void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-              if (rr.restoredCount > 0) {
-                toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
-                const h = await harborApi.getAuditHistory();
-                setScanState({ auditHistory: h, lastTrashBatchId: null });
-                onRefreshAfterCleanup();
-              } else if (rr.errors.length > 0) {
-                toast.error("Couldn't restore from Bin", { description: rr.errors[0] });
-              }
-            });
+            void harborApi
+              .restoreFromTrash(res.batchId)
+              .then(async (rr) => {
+                if (rr.restoredCount > 0) {
+                  if (rr.errors.length > 0) {
+                    toast.info(
+                      `Restored ${rr.restoredCount} item(s), ${rr.errors.length} failed`,
+                      { description: rr.errors[0] },
+                    );
+                  } else {
+                    toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
+                  }
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({ auditHistory: h, lastTrashBatchId: null });
+                  onRefreshAfterCleanup();
+                } else if (rr.errors.length > 0) {
+                  toast.error("Couldn't restore from Bin", { description: rr.errors[0] });
+                }
+              })
+              .catch((err) => toast.error(String(err)));
           },
         },
       ];
@@ -479,6 +489,7 @@ export function SmartCleanWorkspace({
         </div>
 
         <SegmentedControl
+          aria-label="Smart Clean sections"
           selectedKeys={new Set([tab])}
           onSelectionChange={(keys) => {
             const first = [...keys][0];
@@ -708,7 +719,14 @@ export function SmartCleanWorkspace({
                                 .restoreFromTrash(batch.id)
                                 .then(async (res) => {
                                   if (res.restoredCount > 0) {
-                                    toast.success(`Restored ${res.restoredCount} item(s)`);
+                                    if (res.errors.length > 0) {
+                                      toast.info(
+                                        `Restored ${res.restoredCount} item(s), ${res.errors.length} failed`,
+                                        { description: res.errors[0] },
+                                      );
+                                    } else {
+                                      toast.success(`Restored ${res.restoredCount} item(s)`);
+                                    }
                                     const h = await harborApi.getAuditHistory();
                                     setScanState({ auditHistory: h });
                                     onRefreshAfterCleanup();

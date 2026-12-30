@@ -88,7 +88,9 @@ export function DuplicatesWorkspace({
         activeScanId,
         Number(minSizeMb) * 1024 * 1024,
       );
-      setScanState({ dupJobId: jobId });
+      if (useHarborStore.getState().isScanningDuplicates) {
+        setScanState({ dupJobId: jobId });
+      }
     } catch (err) {
       setScanState({ isScanningDuplicates: false, dupJobId: null });
       toast.error("Duplicate scan failed", {

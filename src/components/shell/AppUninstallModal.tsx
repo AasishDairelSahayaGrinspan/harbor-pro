@@ -160,17 +160,20 @@ export function AppUninstallModal({
           {
             label: "Undo",
             onClick: () => {
-              void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-                if (rr.restoredCount > 0) {
-                  toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
-                  const h = await harborApi.getAuditHistory();
-                  setScanState({ auditHistory: h, lastTrashBatchId: null });
-                  bumpFinderRefresh();
-                  onRestored?.();
-                } else if (rr.errors.length > 0) {
-                  toast.error("Couldn't restore app", { description: rr.errors[0] });
-                }
-              });
+              void harborApi
+                .restoreFromTrash(res.batchId)
+                .then(async (rr) => {
+                  if (rr.restoredCount > 0) {
+                    toast.success(`Restored ${rr.restoredCount} item(s) from Bin`);
+                    const h = await harborApi.getAuditHistory();
+                    setScanState({ auditHistory: h, lastTrashBatchId: null });
+                    bumpFinderRefresh();
+                    onRestored?.();
+                  } else if (rr.errors.length > 0) {
+                    toast.error("Couldn't restore app", { description: rr.errors[0] });
+                  }
+                })
+                .catch((err) => toast.error(String(err)));
             },
           },
         ],

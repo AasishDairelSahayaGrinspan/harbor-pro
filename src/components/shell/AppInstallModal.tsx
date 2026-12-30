@@ -241,8 +241,19 @@ export function AppInstallModal({
         mode: "MoveToTrash",
         label: `Installer (${baseName(pkgPath)})`,
       });
+      const firstErr = res.outcomes.find((o) => o.error)?.error;
+      if (res.succeededCount === 0) {
+        setErrorMsg(firstErr ?? `Couldn't move ${baseName(pkgPath)} to Bin.`);
+        return;
+      }
       onCompleted(res.batchId);
-      toast.success(`Moved ${baseName(pkgPath)} to Bin`);
+      if (res.failedCount > 0) {
+        toast.info(`Moved ${baseName(pkgPath)} to Bin (${res.failedCount} failed)`, {
+          description: firstErr ?? undefined,
+        });
+      } else {
+        toast.success(`Moved ${baseName(pkgPath)} to Bin`);
+      }
       close();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));

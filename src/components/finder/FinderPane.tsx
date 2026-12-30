@@ -1397,8 +1397,11 @@ export function FinderPane({
   }, [bootVolumeName, isVirtual, path]);
 
   const removeParsedChip = (chip: ParsedFilterChip) => {
+    const escaped = chip.raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const prefix = /^\w/.test(chip.raw) ? "\\b" : "";
+    const suffix = /\w$/.test(chip.raw) ? "\\b" : "";
     const next = query
-      .replace(new RegExp(chip.raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), "")
+      .replace(new RegExp(`${prefix}${escaped}${suffix}`, "i"), "")
       .replace(/\s+/g, " ")
       .trim();
     setQuery(next);
@@ -1864,6 +1867,7 @@ export function FinderPane({
                 >
                   <button
                     type="button"
+                    aria-current={isSelected ? "page" : undefined}
                     onClick={() => selectTab(tab.id)}
                     className="min-w-0 flex-1 cursor-pointer truncate text-start outline-none"
                   >

@@ -63,51 +63,54 @@ pub fn trigger_quick_look(ql_child: &Mutex<Option<(String, Child)>>, path: &str)
     if !p.exists() {
         return Err(anyhow!("Path does not exist: {}", path));
     }
-    if let Ok(mut guard) = ql_child.lock() {
-        if let Some((old_path, mut old)) = guard.take() {
-            let still_running = matches!(old.try_wait(), Ok(None));
-            let _ = old.kill();
-            let _ = old.wait();
-            // Pressing Space on the same open Quick Look item closes it, matching macOS Finder
-            if still_running && old_path == path {
-                return Ok(());
-            }
+    let mut guard = ql_child.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((old_path, mut old)) = guard.take() {
+        let still_running = matches!(old.try_wait(), Ok(None));
+        let _ = old.kill();
+        let _ = old.wait();
+        // Pressing Space on the same open Quick Look item closes it, matching macOS Finder
+        if still_running && old_path == path {
+            return Ok(());
         }
-        let child = Command::new("qlmanage")
-            .args(["-p", path])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .map_err(|e| anyhow!("Failed to launch Quick Look: {}", e))?;
-        *guard = Some((path.to_string(), child));
     }
+    let child = Command::new("qlmanage")
+        .args(["-p", path])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| anyhow!("Failed to launch Quick Look: {}", e))?;
+    *guard = Some((path.to_string(), child));
     Ok(())
 }
 
 pub fn reveal_in_finder(path: &str) -> Result<()> {
+    let expanded = crate::scanner::expand_tilde(path);
     Command::new("open")
-        .args(["-R", path])
+        .args(["-R", &expanded])
         .spawn()
         .map_err(|e| anyhow!("Failed to reveal in Finder: {}", e))?;
     Ok(())
 }
 
 pub fn open_with_default(path: &str) -> Result<()> {
+    let expanded = crate::scanner::expand_tilde(path);
     Command::new("open")
-        .arg(path)
+        .arg(&expanded)
         .spawn()
         .map_err(|e| anyhow!("Failed to open path: {}", e))?;
     Ok(())
 }
 
 pub fn open_in_terminal(path: &str) -> Result<()> {
-    let target = if Path::new(path).is_dir() {
-        path.to_string()
+    let expanded = crate::scanner::expand_tilde(path);
+    let expanded_path = Path::new(&expanded);
+    let target = if expanded_path.is_dir() {
+        expanded
     } else {
-        Path::new(path)
+        expanded_path
             .parent()
             .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| path.to_string())
+            .unwrap_or(expanded)
     };
     Command::new("open")
         .args(["-a", "Terminal", &target])

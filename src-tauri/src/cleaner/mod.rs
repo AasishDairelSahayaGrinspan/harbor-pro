@@ -170,7 +170,7 @@ fn classify_non_protected_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (R
     if !is_dir {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let ext_l = ext.to_ascii_lowercase();
-            if matches!(ext_l.as_str(), "dmg" | "pkg" | "iso" | "xip") {
+            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "xip") {
                 return (RiskTier::Review, Some("Installer image or package".into()));
             }
             if matches!(ext_l.as_str(), "mp4" | "mov" | "mkv" | "avi" | "m4v")
@@ -487,7 +487,7 @@ pub fn run_cleanup_classifier(
 
         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
             let ext_l = ext.to_ascii_lowercase();
-            if matches!(ext_l.as_str(), "dmg" | "pkg" | "iso" | "xip") && size > 1_000_000 {
+            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "xip") && size > 1_000_000 {
                 groups_map.entry("installers").or_default().push(CleanupItem {
                     id: Uuid::new_v4().to_string(),
                     path: node.path.clone(),
@@ -542,6 +542,7 @@ pub fn run_cleanup_classifier(
                 auto_selected: false,
                 source_hint: crate::macos::get_where_froms(&node.path).into_iter().next(),
             });
+            continue;
         }
         if lower.contains("/docker")
             && (lower.ends_with(".raw") || lower.ends_with(".qcow2"))
@@ -581,7 +582,7 @@ pub fn run_cleanup_classifier(
         ("custom-rules-safe", "Custom Safe Rules", "Items matching your Safe custom cleanup rules", RiskTier::Safe),
         ("custom-rules-review", "Custom Review Rules", "Items matching your Review custom cleanup rules", RiskTier::Review),
         ("old-downloads", "Stale Downloads (30+ days)", "Older files sitting in ~/Downloads", RiskTier::Review),
-        ("installers", "Installers & Disk Images", ".dmg, .pkg, .iso, and .xip files", RiskTier::Review),
+        ("installers", "Installers & Disk Images", ".dmg, .pkg, .mpkg, .iso, and .xip files", RiskTier::Review),
         ("large-videos", "Large Videos (>500 MB)", "High-bitrate movies and recordings", RiskTier::Review),
         ("ios-backups", "iPhone & iPad Backups", "Local MobileSync device backups", RiskTier::Review),
         ("docker-images", "Docker Disk Images", "Virtual disk images used by Docker", RiskTier::Review),
@@ -601,7 +602,12 @@ pub fn run_cleanup_classifier(
             if items.is_empty() {
                 continue;
             }
-            items.sort_by(|a, b| b.allocated_size.max(b.logical_size).cmp(&a.allocated_size.max(a.logical_size)));
+            items.sort_by(|a, b| {
+                b.allocated_size
+                    .max(b.logical_size)
+                    .cmp(&a.allocated_size.max(a.logical_size))
+                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            });
             let total: u64 = items.iter().map(|i| i.allocated_size.max(i.logical_size)).sum();
             let count = items.len();
             match tier {
@@ -730,15 +736,14 @@ pub fn preview_cleanup(
             blocked.push(format!("{} — {}", raw, reason));
             continue;
         }
-        let meta = std::fs::symlink_metadata(p).ok();
-        let is_symlink = meta
-            .as_ref()
-            .map(|m| m.file_type().is_symlink())
-            .unwrap_or(false);
-        let is_dir = !is_symlink && meta.as_ref().map(|m| m.is_dir()).unwrap_or(false);
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
+            continue;
+        };
+        let is_symlink = meta.file_type().is_symlink();
+        let is_dir = !is_symlink && meta.is_dir();
         let modified_ms = meta
-            .as_ref()
-            .and_then(|m| m.modified().ok())
+            .modified()
+            .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as i64)
             .unwrap_or(0);
@@ -761,12 +766,10 @@ pub fn preview_cleanup(
             s
         } else if is_dir {
             compute_dir_size_fast(p)
-        } else if let Some(ref m) = meta {
-            let l = m.st_size();
-            let a = m.st_blocks() * 512;
-            (l, a.max(l), 1)
         } else {
-            (0, 0, 1)
+            let l = meta.st_size();
+            let a = meta.st_blocks() * 512;
+            (l, a.max(l), 1)
         };
         let (tier, reason) = classify_node_risk(p, is_dir, size);
         if tier == RiskTier::Protected {
