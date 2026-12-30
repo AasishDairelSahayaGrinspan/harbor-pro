@@ -189,7 +189,13 @@ pub fn execute_cleanup(
             return Err(anyhow!("Confirm token expired; run dry-run preview again"));
         }
         for item in &req.items {
-            if !pending.allowed_paths.contains(&item.path) {
+            let expanded = crate::scanner::expand_tilde(&item.path);
+            let norm = if expanded.len() > 1 {
+                expanded.trim_end_matches('/')
+            } else {
+                expanded.as_str()
+            };
+            if !pending.allowed_paths.contains(&item.path) && !pending.allowed_paths.contains(norm) {
                 return Err(anyhow!(
                     "Path '{}' was not approved by dry-run preview token",
                     item.path

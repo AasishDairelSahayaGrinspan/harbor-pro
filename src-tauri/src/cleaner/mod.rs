@@ -170,7 +170,7 @@ fn classify_non_protected_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (R
     if !is_dir {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             let ext_l = ext.to_ascii_lowercase();
-            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "xip") {
+            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "cdr" | "xip") {
                 return (RiskTier::Review, Some("Installer image or package".into()));
             }
             if matches!(ext_l.as_str(), "mp4" | "mov" | "mkv" | "avi" | "m4v")
@@ -218,6 +218,11 @@ fn age_days_from_ms(modified_ms: i64, now_ms: i64) -> u64 {
     }
 }
 
+pub fn compile_custom_rule_glob(pattern: &str) -> Result<globset::GlobMatcher, globset::Error> {
+    let expanded = crate::scanner::expand_tilde(pattern);
+    Glob::new(&expanded).map(|g| g.compile_matcher())
+}
+
 pub fn run_cleanup_classifier(
     index: &ScanIndex,
     custom_rules: &[CustomCleanupRule],
@@ -226,7 +231,7 @@ pub fn run_cleanup_classifier(
     let compiled_rules: Vec<(&CustomCleanupRule, globset::GlobMatcher)> = custom_rules
         .iter()
         .filter(|r| r.enabled)
-        .filter_map(|r| Glob::new(&r.pattern).ok().map(|g| (r, g.compile_matcher())))
+        .filter_map(|r| compile_custom_rule_glob(&r.pattern).ok().map(|m| (r, m)))
         .collect();
 
     let mut groups_map: HashMap<&'static str, Vec<CleanupItem>> = HashMap::new();
@@ -487,7 +492,7 @@ pub fn run_cleanup_classifier(
 
         if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
             let ext_l = ext.to_ascii_lowercase();
-            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "xip") && size > 1_000_000 {
+            if matches!(ext_l.as_str(), "dmg" | "pkg" | "mpkg" | "iso" | "cdr" | "xip") && size > 1_000_000 {
                 groups_map.entry("installers").or_default().push(CleanupItem {
                     id: Uuid::new_v4().to_string(),
                     path: node.path.clone(),
@@ -582,7 +587,7 @@ pub fn run_cleanup_classifier(
         ("custom-rules-safe", "Custom Safe Rules", "Items matching your Safe custom cleanup rules", RiskTier::Safe),
         ("custom-rules-review", "Custom Review Rules", "Items matching your Review custom cleanup rules", RiskTier::Review),
         ("old-downloads", "Stale Downloads (30+ days)", "Older files sitting in ~/Downloads", RiskTier::Review),
-        ("installers", "Installers & Disk Images", ".dmg, .pkg, .mpkg, .iso, and .xip files", RiskTier::Review),
+        ("installers", "Installers & Disk Images", ".dmg, .pkg, .mpkg, .iso, .cdr, and .xip files", RiskTier::Review),
         ("large-videos", "Large Videos (>500 MB)", "High-bitrate movies and recordings", RiskTier::Review),
         ("ios-backups", "iPhone & iPad Backups", "Local MobileSync device backups", RiskTier::Review),
         ("docker-images", "Docker Disk Images", "Virtual disk images used by Docker", RiskTier::Review),
@@ -666,13 +671,14 @@ fn check_open_handles(paths: &[String]) -> Vec<OpenHandleWarning> {
     let text = String::from_utf8_lossy(&out.stdout);
     let mut pid: u32 = 0;
     let mut cmd = String::new();
+    let mut seen_handles: HashSet<(u32, String)> = HashSet::new();
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix('p') {
             pid = rest.parse().unwrap_or(0);
         } else if let Some(rest) = line.strip_prefix('c') {
             cmd = rest.to_string();
         } else if let Some(rest) = line.strip_prefix('n') {
-            if !cmd.is_empty() && pid > 0 {
+            if !cmd.is_empty() && pid > 0 && seen_handles.insert((pid, rest.to_string())) {
                 warnings.push(OpenHandleWarning {
                     path: rest.to_string(),
                     process_name: cmd.clone(),
@@ -705,7 +711,7 @@ fn compute_dir_size_fast(path: &Path) -> (u64, u64, u64) {
             files += 1;
             logical = logical.saturating_add(m.st_size());
             if m.st_nlink() <= 1 || seen.insert((m.st_dev(), m.st_ino())) {
-                allocated = allocated.saturating_add(m.st_blocks() * 512);
+                allocated = allocated.saturating_add(m.st_blocks().saturating_mul(512));
             }
         }
     }
@@ -724,6 +730,7 @@ pub fn preview_cleanup(
     let expires_at_ms = now_ms + 5 * 60 * 1000;
     let mut blocked = Vec::new();
     let mut allowed_paths = HashSet::new();
+    let mut seen_paths: HashSet<String> = HashSet::new();
     let mut items = Vec::new();
     let mut total_logical = 0u64;
     let mut total_alloc = 0u64;
@@ -731,9 +738,18 @@ pub fn preview_cleanup(
     let mut review_count = 0usize;
 
     for raw in paths {
-        let p = Path::new(raw);
+        let expanded = crate::scanner::expand_tilde(raw);
+        let norm = if expanded.len() > 1 {
+            expanded.trim_end_matches('/').to_string()
+        } else {
+            expanded
+        };
+        if !seen_paths.insert(norm.clone()) {
+            continue;
+        }
+        let p = Path::new(&norm);
         if let Some(reason) = is_protected_path(p) {
-            blocked.push(format!("{} — {}", raw, reason));
+            blocked.push(format!("{} — {}", norm, reason));
             continue;
         }
         let Ok(meta) = std::fs::symlink_metadata(p) else {
@@ -751,7 +767,7 @@ pub fn preview_cleanup(
         // Prefer cached scan sizes for directories (avoids tiny 64 B directory inode sizes)
         let mut from_scan: Option<(u64, u64, u64)> = None;
         for entry in scans.iter() {
-            if let Some(&nid) = entry.value().path_to_id.get(raw) {
+            if let Some(&nid) = entry.value().path_to_id.get(&norm) {
                 let n = &entry.value().nodes[nid];
                 from_scan = Some((
                     n.logical_size,
@@ -768,12 +784,12 @@ pub fn preview_cleanup(
             compute_dir_size_fast(p)
         } else {
             let l = meta.st_size();
-            let a = meta.st_blocks() * 512;
+            let a = meta.st_blocks().saturating_mul(512);
             (l, a.max(l), 1)
         };
         let (tier, reason) = classify_node_risk(p, is_dir, size);
         if tier == RiskTier::Protected {
-            blocked.push(raw.clone());
+            blocked.push(norm.clone());
             continue;
         }
         if tier == RiskTier::Safe {
@@ -783,14 +799,14 @@ pub fn preview_cleanup(
         }
         total_logical = total_logical.saturating_add(size);
         total_alloc = total_alloc.saturating_add(alloc);
-        allowed_paths.insert(raw.clone());
+        allowed_paths.insert(norm.clone());
         items.push(CleanupItem {
             id: Uuid::new_v4().to_string(),
-            path: raw.clone(),
+            path: norm.clone(),
             name: p
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| raw.clone()),
+                .unwrap_or_else(|| norm.clone()),
             category: "staged".into(),
             risk_tier: tier,
             reason: reason.unwrap_or_else(|| "Selected by user".into()),

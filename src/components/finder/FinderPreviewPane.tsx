@@ -132,12 +132,12 @@ export function FinderPreviewPane({
     );
   }
 
-  const primarySize = entry.allocatedSize || entry.size;
+  const primarySize = Math.max(entry.allocatedSize, entry.size);
   const isProtected = entry.riskTier === "protected";
   const inBin = entry.path.includes("/.Trash/");
   const lowerPath = entry.path.toLowerCase();
-  const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
-  const isPkg = !entry.isDir && isPkgExt(entry.extension);
+  const isDiskImage = !entry.isDir && !inBin && isDiskImageExt(entry.extension);
+  const isPkg = !entry.isDir && !inBin && isPkgExt(entry.extension);
   const isApp = isAppBundleEntry(entry);
   const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
   const isInstallableApp =
@@ -208,7 +208,7 @@ export function FinderPreviewPane({
                   <> — {formatBytes(primarySize)}</>
                 )}
                 {entry.isDir && entry.sizeIsEstimated && measuredSize && (
-                  <> — {formatBytes(measuredSize.allocatedBytes || measuredSize.logicalBytes)}</>
+                  <> — {formatBytes(Math.max(measuredSize.allocatedBytes, measuredSize.logicalBytes))}</>
                 )}
               </p>
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -270,7 +270,7 @@ export function FinderPreviewPane({
                       ? measuring
                         ? "Measuring…"
                         : measuredSize
-                          ? formatBytes(measuredSize.allocatedBytes || measuredSize.logicalBytes)
+                          ? formatBytes(Math.max(measuredSize.allocatedBytes, measuredSize.logicalBytes))
                           : "Unavailable"
                       : formatBytes(primarySize)}
                   </dd>

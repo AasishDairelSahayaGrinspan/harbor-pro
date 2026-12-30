@@ -1906,4 +1906,76 @@ mod tests {
             Some(("slash-batch".into(), "slash-item".into(), "/tmp/Folder".into()))
         );
     }
+
+    #[test]
+    fn preview_cleanup_deduplicates_duplicate_and_trailing_slash_paths() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("a.bin");
+        let sub = dir.path().join("sub");
+        fs::write(&file, vec![0u8; 1024]).unwrap();
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("nested.bin"), vec![1u8; 512]).unwrap();
+
+        let tokens = DashMap::new();
+        let scans = DashMap::new();
+        let file_str = file.to_string_lossy().to_string();
+        let sub_no_slash = sub.to_string_lossy().to_string();
+        let sub_with_slash = format!("{}/", sub_no_slash);
+
+        let summary = cleaner::preview_cleanup(
+            &tokens,
+            &scans,
+            &[file_str.clone(), file_str, sub_with_slash, sub_no_slash],
+        );
+        assert_eq!(summary.item_count, 2);
+    }
+
+    #[test]
+    fn cleaner_custom_rule_expands_tilde_pattern_and_classifies_cdr() {
+        let (tier, reason) = cleaner::classify_node_risk(Path::new("/tmp/disc.cdr"), false, 1024);
+        assert_eq!(tier, RiskTier::Review);
+        assert!(reason.is_some());
+
+        let matcher = cleaner::compile_custom_rule_glob("~/Downloads/*.dmg").unwrap();
+        if let Some(home) = dirs::home_dir() {
+            assert!(matcher.is_match(home.join("Downloads/app.dmg")));
+            assert!(!matcher.is_match(home.join("Documents/app.dmg")));
+        }
+    }
+
+    #[test]
+    fn execute_cleanup_accepts_normalized_trailing_slash_from_preview() {
+        let dir = TempDir::new().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("tmp.log"), b"x").unwrap();
+
+        let sub_slash = format!("{}/", sub.to_string_lossy());
+        let tokens = DashMap::new();
+        let scans = DashMap::new();
+        let db = Arc::new(db::Database::open_in_memory().unwrap());
+
+        let summary = cleaner::preview_cleanup(&tokens, &scans, &[sub_slash.clone()]);
+        assert_eq!(summary.item_count, 1);
+
+        let res = executor::execute_cleanup(
+            &db,
+            &tokens,
+            models::CleanupExecutionRequest {
+                items: vec![models::CleanupExecutionItem {
+                    id: "slash-del".into(),
+                    path: sub_slash,
+                    risk_tier: RiskTier::Review,
+                    size_bytes: 1,
+                }],
+                mode: DeletionMode::PermanentDelete,
+                confirm_token: Some(summary.confirm_token),
+                label: Some("Trailing slash test".into()),
+            },
+        )
+        .unwrap();
+        assert_eq!(res.succeeded_count, 1);
+        assert_eq!(res.failed_count, 0);
+        assert!(!sub.exists());
+    }
 }

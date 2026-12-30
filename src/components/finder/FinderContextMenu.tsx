@@ -73,11 +73,11 @@ export function FinderContextMenu({
 }) {
   const homeDir = useHarborStore((s) => s.homeDir);
   const isProtected = entry.riskTier === "protected";
-  const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
-  const isPkg = !entry.isDir && isPkgExt(entry.extension);
-  const isArchive = !entry.isDir && isArchiveName(entry.name);
-  const isApp = isAppBundleEntry(entry);
   const inBin = inTrash || entry.path.includes("/.Trash/");
+  const isDiskImage = !entry.isDir && !inBin && isDiskImageExt(entry.extension);
+  const isPkg = !entry.isDir && !inBin && isPkgExt(entry.extension);
+  const isArchive = !entry.isDir && !inBin && isArchiveName(entry.name);
+  const isApp = isAppBundleEntry(entry);
   const lowerPath = entry.path.toLowerCase();
   const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
   const isInstallableApp =

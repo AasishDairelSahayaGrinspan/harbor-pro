@@ -237,8 +237,8 @@ export function InspectorDrawer({
       !lowerPath.startsWith("/system/") &&
       !lowerPath.startsWith("/library/apple/"),
   );
-  const isDiskImage = Boolean(entry && !entry.isDir && isDiskImageExt(entry.extension));
-  const isPkg = Boolean(entry && !entry.isDir && isPkgExt(entry.extension));
+  const isDiskImage = Boolean(entry && !entry.isDir && !inBin && isDiskImageExt(entry.extension));
+  const isPkg = Boolean(entry && !entry.isDir && !inBin && isPkgExt(entry.extension));
 
   return (
     <Drawer
