@@ -567,14 +567,13 @@ end run"#;
             match trash::delete(ip) {
                 Ok(()) => {
                     trashed_installer = true;
+                    let trash_path =
+                        crate::executor::resolve_trashed_path_after_delete(ip, direct_preexisted);
                     audit_items.push(AuditItemRecord {
                         id: Uuid::new_v4().to_string(),
                         batch_id: batch_id.clone(),
                         original_path: ip_expanded,
-                        trash_path: crate::executor::resolve_trashed_path_after_delete(
-                            ip,
-                            direct_preexisted,
-                        ),
+                        trash_path,
                         size_bytes: size,
                         risk_tier: RiskTier::Review,
                         restored: false,
