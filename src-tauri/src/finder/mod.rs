@@ -50,6 +50,7 @@ fn format_mode(mode: u32) -> String {
 pub struct QueryFilter {
     pub extensions: Vec<String>,
     pub min_size_bytes: Option<u64>,
+    pub max_size_bytes: Option<u64>,
     pub max_age_days: Option<i64>,
     pub source_contains: Option<String>,
     pub text_terms: Vec<String>,
@@ -59,14 +60,24 @@ pub struct QueryFilter {
 fn size_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"(?:over|above|>|>=)\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|b)\b").unwrap()
+        Regex::new(r"(?:\b(?:over|above)|>=|>)\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|b)\b").unwrap()
+    })
+}
+
+fn max_size_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"(?:\b(?:under|below)|<=|<)\s*(\d+(?:\.\d+)?)\s*(kb|mb|gb|b)\b").unwrap()
     })
 }
 
 fn source_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"from\s+(slack|chrome|safari|gmail|chatgpt|discord|figma)\b").unwrap()
+        Regex::new(
+            r"\bfrom\s+(slack|chrome|safari|gmail|chatgpt|discord|figma|arc|brave|firefox|edge|telegram|notion|dropbox|drive|linear|github)\b",
+        )
+        .unwrap()
     })
 }
 
@@ -78,7 +89,7 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
             (&["pdf", "pdfs"], &["pdf"], "PDF"),
             (
                 &["image", "images", "photo", "photos"],
-                &["png", "jpg", "jpeg", "heic", "webp", "gif"],
+                &["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "tiff", "bmp", "svg"],
                 "Images",
             ),
             (
@@ -88,17 +99,17 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
             ),
             (
                 &["installer", "installers", "dmg"],
-                &["dmg", "pkg", "iso", "xip"],
+                &["dmg", "pkg", "iso", "xip", "mpkg"],
                 "Installers",
             ),
             (
                 &["archive", "archives", "zip"],
-                &["zip", "tar", "gz", "7z", "rar"],
+                &["zip", "tar", "gz", "tgz", "bz2", "xz", "7z", "rar"],
                 "Archives",
             ),
             (
                 &["doc", "docs", "document", "documents"],
-                &["pdf", "doc", "docx", "pages", "md", "txt"],
+                &["pdf", "doc", "docx", "pages", "md", "markdown", "txt", "rtf"],
                 "Docs",
             ),
         ];
@@ -119,6 +130,11 @@ fn date_today_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\btoday\b").unwrap())
 }
 
+fn date_yesterday_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\byesterday\b").unwrap())
+}
+
 fn date_week_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"\b(?:last|past)\s+week\b").unwrap())
@@ -129,7 +145,21 @@ fn date_month_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"\b(?:last|past)\s+month\b").unwrap())
 }
 
-/// Parses Harbor-style natural language queries like "pdfs from last week over 5 mb"
+fn date_year_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b(?:this|last|past)\s+year\b").unwrap())
+}
+
+fn size_unit_multiplier(unit: &str) -> f64 {
+    match unit {
+        "gb" => 1_073_741_824.0,
+        "mb" => 1_048_576.0,
+        "kb" => 1024.0,
+        _ => 1.0,
+    }
+}
+
+/// Parses Harbor-style natural language queries like "pdfs from last week over 5 mb under 50 mb"
 pub fn parse_natural_query(query: &str) -> QueryFilter {
     let mut qf = QueryFilter::default();
     let trimmed = query.trim();
@@ -138,17 +168,11 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
     }
     let lower = trimmed.to_ascii_lowercase();
 
-    // Size filter: "over 5 mb", "> 100kb", "over 1 gb"
+    // Size filters: "over 5 mb", "> 100kb", "under 20 mb", "<= 1 gb"
     let mut consumed = lower.clone();
-    if let Some(cap) = size_regex().captures(&lower) {
+    if let Some(cap) = size_regex().captures(&consumed.clone()) {
         let num: f64 = cap[1].parse().unwrap_or(0.0);
-        let mult: f64 = match &cap[2] {
-            "gb" => 1_073_741_824.0,
-            "mb" => 1_048_576.0,
-            "kb" => 1024.0,
-            _ => 1.0,
-        };
-        let bytes = (num * mult) as u64;
+        let bytes = (num * size_unit_multiplier(&cap[2])) as u64;
         qf.min_size_bytes = Some(bytes);
         qf.chips.push(ParsedFilterChip {
             id: "size-min".into(),
@@ -156,10 +180,22 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
             label: format!("> {} {}", &cap[1], cap[2].to_ascii_uppercase()),
             raw: cap[0].to_string(),
         });
-        consumed = consumed.replace(&cap[0], " ");
+        consumed = consumed.replacen(&cap[0], " ", 1);
+    }
+    if let Some(cap) = max_size_regex().captures(&consumed.clone()) {
+        let num: f64 = cap[1].parse().unwrap_or(0.0);
+        let bytes = (num * size_unit_multiplier(&cap[2])) as u64;
+        qf.max_size_bytes = Some(bytes);
+        qf.chips.push(ParsedFilterChip {
+            id: "size-max".into(),
+            kind: "size".into(),
+            label: format!("< {} {}", &cap[1], cap[2].to_ascii_uppercase()),
+            raw: cap[0].to_string(),
+        });
+        consumed = consumed.replacen(&cap[0], " ", 1);
     }
 
-    // Date filter: "today", "last week", "last month" (word-boundary matched)
+    // Date filter: "today", "yesterday", "last week", "last month", "this year" (word-boundary matched)
     if let Some(m) = date_today_regex().find(&consumed.clone()) {
         qf.max_age_days = Some(1);
         qf.chips.push(ParsedFilterChip {
@@ -169,6 +205,15 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
             raw: m.as_str().to_string(),
         });
         consumed = date_today_regex().replace_all(&consumed, " ").to_string();
+    } else if let Some(m) = date_yesterday_regex().find(&consumed.clone()) {
+        qf.max_age_days = Some(2);
+        qf.chips.push(ParsedFilterChip {
+            id: "date-yesterday".into(),
+            kind: "date".into(),
+            label: "Yesterday".into(),
+            raw: m.as_str().to_string(),
+        });
+        consumed = date_yesterday_regex().replace_all(&consumed, " ").to_string();
     } else if let Some(m) = date_week_regex().find(&consumed.clone()) {
         qf.max_age_days = Some(7);
         qf.chips.push(ParsedFilterChip {
@@ -187,9 +232,18 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
             raw: m.as_str().to_string(),
         });
         consumed = date_month_regex().replace_all(&consumed, " ").to_string();
+    } else if let Some(m) = date_year_regex().find(&consumed.clone()) {
+        qf.max_age_days = Some(365);
+        qf.chips.push(ParsedFilterChip {
+            id: "date-year".into(),
+            kind: "date".into(),
+            label: "Last year".into(),
+            raw: m.as_str().to_string(),
+        });
+        consumed = date_year_regex().replace_all(&consumed, " ").to_string();
     }
 
-    // Source filter: "from slack", "from chrome", "from gmail"
+    // Source filter: "from slack", "from chrome", "from firefox", etc.
     if let Some(cap) = source_regex().captures(&consumed.clone()) {
         qf.source_contains = Some(cap[1].to_string());
         qf.chips.push(ParsedFilterChip {
@@ -198,7 +252,7 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
             label: format!("Source: {}", &cap[1]),
             raw: cap[0].to_string(),
         });
-        consumed = consumed.replace(&cap[0], " ");
+        consumed = consumed.replacen(&cap[0], " ", 1);
     }
 
     // Friendly type keywords
@@ -228,7 +282,7 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
         if has_structured
             && matches!(
                 word,
-                "from" | "in" | "the" | "and" | "files" | "file" | "with" | "over"
+                "from" | "in" | "the" | "and" | "files" | "file" | "with" | "over" | "under" | "above" | "below"
             )
         {
             continue;
@@ -245,7 +299,7 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
     qf
 }
 
-fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
+pub fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
     if is_symlink {
         return "Symlink".into();
     }
@@ -257,15 +311,19 @@ fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
     }
     match ext.to_ascii_lowercase().as_str() {
         "pdf" => "PDF Document".into(),
-        "png" | "jpg" | "jpeg" | "heic" | "webp" | "svg" => "Image".into(),
-        "mp4" | "mov" | "mkv" | "webm" => "Video".into(),
+        "png" | "jpg" | "jpeg" | "heic" | "heif" | "webp" | "gif" | "tiff" | "bmp" | "svg" => {
+            "Image".into()
+        }
+        "mp4" | "mov" | "mkv" | "avi" | "m4v" | "webm" => "Video".into(),
         "mp3" | "wav" | "flac" | "m4a" => "Audio".into(),
-        "dmg" | "pkg" | "iso" => "Installer".into(),
-        "zip" | "tar" | "gz" | "7z" => "Archive".into(),
-        "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "swift" | "go" | "json" | "toml" | "yaml" => {
+        "dmg" | "pkg" | "iso" | "xip" | "mpkg" | "cdr" => "Installer".into(),
+        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => "Archive".into(),
+        "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "swift" | "go" | "rb" | "java" | "kt"
+        | "vue" | "svelte" | "css" | "html" | "sh" | "zsh" | "sql" | "xml" | "json" | "toml"
+        | "yaml" | "yml" | "graphql" | "prisma" | "tf" | "ini" | "conf" | "cfg" | "lock" => {
             "Source Code".into()
         }
-        "md" | "txt" | "rtf" => "Text Document".into(),
+        "md" | "markdown" | "txt" | "rtf" | "log" | "csv" => "Text Document".into(),
         "app" => "Application".into(),
         "" => "File".into(),
         other => format!("{} File", other.to_ascii_uppercase()),
@@ -338,6 +396,11 @@ fn build_finder_entry(
     }
     if let Some(min_sz) = query_filter.min_size_bytes {
         if allocated.max(size) < min_sz {
+            return None;
+        }
+    }
+    if let Some(max_sz) = query_filter.max_size_bytes {
+        if allocated.max(size) > max_sz {
             return None;
         }
     }
@@ -795,7 +858,10 @@ fn sort_entries(entries: &mut [FinderEntry], sort_by: SortField, sort_asc: bool)
                 .to_lowercase()
                 .cmp(&b.kind.to_lowercase())
                 .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
-            SortField::Files => a.is_dir.cmp(&b.is_dir).then_with(|| a.name.cmp(&b.name)),
+            SortField::Files => a
+                .is_dir
+                .cmp(&b.is_dir)
+                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
         };
         if sort_asc { ord } else { ord.reverse() }
     });

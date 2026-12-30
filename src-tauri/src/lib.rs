@@ -1317,4 +1317,85 @@ mod tests {
         assert_eq!(prev.kind, "none");
         assert!(prev.text_snippet.is_none());
     }
+
+    #[test]
+    fn natural_query_parser_supports_size_ranges_dates_and_sources() {
+        let q1 = finder::parse_natural_query("videos over 10 mb under 500 mb from firefox");
+        assert_eq!(q1.min_size_bytes, Some(10 * 1_048_576));
+        assert_eq!(q1.max_size_bytes, Some(500 * 1_048_576));
+        assert_eq!(q1.source_contains.as_deref(), Some("firefox"));
+        assert!(q1.extensions.contains(&"mp4".to_string()));
+        assert!(q1.text_terms.is_empty());
+
+        let q2 = finder::parse_natural_query("archives yesterday from github");
+        assert_eq!(q2.max_age_days, Some(2));
+        assert_eq!(q2.source_contains.as_deref(), Some("github"));
+        assert!(q2.extensions.contains(&"tgz".to_string()));
+        assert!(q2.extensions.contains(&"bz2".to_string()));
+
+        let q3 = finder::parse_natural_query("docs this year");
+        assert_eq!(q3.max_age_days, Some(365));
+        assert!(q3.extensions.contains(&"rtf".to_string()));
+        assert!(q3.extensions.contains(&"markdown".to_string()));
+        assert!(q3.text_terms.is_empty());
+    }
+
+    #[test]
+    fn list_directory_enforces_max_size_and_min_size_filters() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("tiny.txt"), vec![b'a'; 128]).unwrap();
+        fs::write(tmp.path().join("large.txt"), vec![b'b'; 32 * 1024]).unwrap();
+
+        let make_req = |q: &str| models::FinderListRequest {
+            path: tmp.path().to_string_lossy().to_string(),
+            scan_id: None,
+            query: Some(q.into()),
+            tag_color: None,
+            include_hidden: false,
+            recursive: Some(false),
+            sort_by: None,
+            sort_asc: None,
+            offset: None,
+            limit: None,
+        };
+
+        let small = finder::list_directory(make_req("under 10 kb"), None, None).unwrap();
+        assert_eq!(small.entries.len(), 1);
+        assert_eq!(small.entries[0].name, "tiny.txt");
+
+        let big = finder::list_directory(make_req("over 10 kb"), None, None).unwrap();
+        assert_eq!(big.entries.len(), 1);
+        assert_eq!(big.entries[0].name, "large.txt");
+    }
+
+    #[test]
+    fn kind_label_maps_extended_media_code_and_archive_types() {
+        assert_eq!(finder::kind_label(false, false, "tgz"), "Archive");
+        assert_eq!(finder::kind_label(false, false, "bz2"), "Archive");
+        assert_eq!(finder::kind_label(false, false, "heif"), "Image");
+        assert_eq!(finder::kind_label(false, false, "gif"), "Image");
+        assert_eq!(finder::kind_label(false, false, "rb"), "Source Code");
+        assert_eq!(finder::kind_label(false, false, "vue"), "Source Code");
+        assert_eq!(finder::kind_label(false, false, "xip"), "Installer");
+        assert_eq!(finder::kind_label(false, false, "cdr"), "Installer");
+        assert_eq!(finder::kind_label(false, false, "markdown"), "Text Document");
+        assert_eq!(finder::kind_label(true, false, "app"), "Application");
+        assert_eq!(finder::kind_label(false, true, "pdf"), "Symlink");
+    }
+
+    #[test]
+    fn natural_query_parser_replaces_only_matched_size_span_once() {
+        let q = finder::parse_natural_query("report under 10 mb over 1 mb");
+        assert_eq!(q.min_size_bytes, Some(1_048_576));
+        assert_eq!(q.max_size_bytes, Some(10 * 1_048_576));
+        assert_eq!(q.text_terms, vec!["report".to_string()]);
+
+        let q_cover = finder::parse_natural_query("cover 5 mb");
+        assert!(q_cover.min_size_bytes.is_none());
+        assert!(q_cover.text_terms.contains(&"cover".to_string()));
+
+        let q_last = finder::parse_natural_query("pdfs last");
+        assert!(q_last.extensions.contains(&"pdf".to_string()));
+        assert_eq!(q_last.text_terms, vec!["last".to_string()]);
+    }
 }

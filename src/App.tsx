@@ -91,6 +91,7 @@ function SidebarSection({
     <section className="space-y-0.5">
       <button
         type="button"
+        aria-expanded={open}
         onClick={onToggle}
         className="group flex w-full cursor-pointer items-center justify-between px-2 py-1 text-start text-[11px] font-semibold tracking-wide text-text-tertiary transition-colors hover:text-text-secondary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
       >
@@ -201,10 +202,13 @@ export default function App() {
     }
   }, [setTrashInfo]);
 
+  const lastHydratedRulesSigRef = useRef<string | null>(null);
+
   const hydrateFromScan = useCallback(
     async (scanId: string) => {
       try {
         const rules = useHarborStore.getState().customCleanupRules;
+        const hydratedSig = `${scanId}:${JSON.stringify(rules)}`;
         const [tm, report, audit, vols, trash] = await Promise.all([
           harborApi.getTreemapBuckets(scanId, 0, 2, 1.5),
           harborApi.runCleanupClassifier(scanId, rules),
@@ -220,6 +224,7 @@ export default function App() {
             }
           }
         }
+        lastHydratedRulesSigRef.current = hydratedSig;
         setStagedItemIds(autoStaged);
         setVolumes(vols);
         setTrashInfo(trash);
@@ -246,11 +251,14 @@ export default function App() {
   );
   useEffect(() => {
     if (!activeScanId) return;
+    const currentSig = `${activeScanId}:${rulesSig}`;
+    if (lastHydratedRulesSigRef.current === currentSig) return;
     let cancelled = false;
     void harborApi
       .runCleanupClassifier(activeScanId, customCleanupRules)
       .then((report) => {
         if (cancelled) return;
+        lastHydratedRulesSigRef.current = currentSig;
         const validIds = new Set<string>();
         const autoSafeIds: string[] = [];
         for (const g of report.groups) {
@@ -302,6 +310,9 @@ export default function App() {
       setScanState({ auditHistory: audit });
 
       const un1 = await harborApi.onScanProgress((ev) => {
+        const cur = useHarborStore.getState();
+        if (cur.scanJobId && ev.jobId !== cur.scanJobId) return;
+        if (!cur.isScanning && !cur.scanJobId) return;
         setScanState({
           scanProgress: ev,
           isScanning:
@@ -312,6 +323,8 @@ export default function App() {
         });
       });
       const un2 = await harborApi.onScanComplete(async (ev) => {
+        const cur = useHarborStore.getState();
+        if (cur.scanJobId && ev.jobId !== cur.scanJobId) return;
         setScanState({ isScanning: false, isScanPaused: false, scanJobId: null });
         if (ev.error) {
           toast.error("Scan failed", { description: ev.error });
@@ -327,9 +340,14 @@ export default function App() {
         await hydrateRef.current(ev.jobId);
       });
       const un3 = await harborApi.onDuplicateProgress((ev) => {
+        const cur = useHarborStore.getState();
+        if (!cur.isScanningDuplicates) return;
+        if (cur.dupJobId && ev.jobId !== cur.dupJobId) return;
         setScanState({ dupProgress: ev });
       });
       const un4 = await harborApi.onDuplicateComplete((res) => {
+        const cur = useHarborStore.getState();
+        if (cur.dupJobId && res.jobId !== cur.dupJobId) return;
         setScanState({ isScanningDuplicates: false, dupJobId: null });
         if (res.cancelled) {
           return;
@@ -408,14 +426,16 @@ export default function App() {
         toast.info("Open the Pier desktop app to scan local disks.");
         return;
       }
-      setScanState({ isScanning: true, isScanPaused: false, scanTarget: dest });
+      setScanState({ isScanning: true, isScanPaused: false, scanJobId: null, scanTarget: dest });
       try {
         const jobId = await harborApi.startScan(dest, {
           includeHidden: true,
           skipCloudUnmaterialized: true,
           followSymlinks: false,
         });
-        setScanState({ scanJobId: jobId });
+        if (useHarborStore.getState().isScanning) {
+          setScanState({ scanJobId: jobId });
+        }
       } catch (err) {
         setScanState({ isScanning: false });
         toast.error("Couldn't start scan", {
@@ -527,9 +547,23 @@ export default function App() {
           harborApi.getTrashInfo(),
         ]);
         setTrashInfo(trash);
-        setScanState({ auditHistory: h, lastTrashBatchId: res.batchId });
+        setScanState({
+          auditHistory: h,
+          ...(res.succeededCount > 0 ? { lastTrashBatchId: res.batchId } : {}),
+        });
         bumpFinderRefresh();
-        toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+        const firstErr = res.outcomes.find((o) => o.error)?.error;
+        if (res.failedCount > 0 && res.succeededCount === 0) {
+          toast.error(`Couldn't move ${res.failedCount} item(s) to Bin`, {
+            description: firstErr ?? undefined,
+          });
+        } else if (res.failedCount > 0) {
+          toast.info(`Moved ${res.succeededCount} item(s) to Bin, ${res.failedCount} failed`, {
+            description: firstErr ?? undefined,
+          });
+        } else if (res.succeededCount > 0) {
+          toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+        }
       } catch (err) {
         toast.error("Couldn't move to Bin", {
           description: err instanceof Error ? err.message : String(err),
@@ -552,11 +586,19 @@ export default function App() {
 
     try {
       if (e.altKey) {
-        await harborApi.finderCopyItems(filteredPaths, targetPath);
-        toast.success(`Copied ${filteredPaths.length} item(s) to ${favId}`);
+        const created = await harborApi.finderCopyItems(filteredPaths, targetPath);
+        if (created.length > 0) {
+          toast.success(`Copied ${created.length} item(s) to ${favId}`);
+        } else {
+          toast.info("No items were copied");
+        }
       } else {
-        await harborApi.finderMoveItems(filteredPaths, targetPath);
-        toast.success(`Moved ${filteredPaths.length} item(s) to ${favId}`);
+        const moved = await harborApi.finderMoveItems(filteredPaths, targetPath);
+        if (moved > 0) {
+          toast.success(`Moved ${moved} item(s) to ${favId}`);
+        } else {
+          toast.info("No items were moved");
+        }
       }
       bumpFinderRefresh();
     } catch (err) {
@@ -650,6 +692,7 @@ export default function App() {
                   <button
                     key={fav.id}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => navigateFinder(fav.path)}
                     onDragOver={(e) => {
                       if (!isDropAllowed) return;
@@ -705,6 +748,7 @@ export default function App() {
                   <button
                     key={tool.id}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => setWorkspace(tool.id)}
                     className={cx(
                       "relative flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-body-2-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
@@ -780,6 +824,7 @@ export default function App() {
                       <div className="relative z-10 flex items-center justify-between gap-1 px-2 py-1">
                         <button
                           type="button"
+                          aria-current={active ? "page" : undefined}
                           onClick={() => navigateFinder(v.mountPoint)}
                           className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 text-start text-body-2-medium text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
                         >
@@ -857,6 +902,7 @@ export default function App() {
                   <button
                     key={tag.index}
                     type="button"
+                    aria-current={active ? "page" : undefined}
                     onClick={() => navigateFinder(tagPath)}
                     className={cx(
                       "relative flex h-7 w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 text-body-2-regular transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
@@ -1117,6 +1163,7 @@ export default function App() {
           onCompleted={(batchId) => {
             bumpFinderRefresh();
             setAppsRefreshNonce((n) => n + 1);
+            void refreshVolumes();
             void refreshTrashInfo();
             void harborApi.getAuditHistory().then((h) => {
               setScanState({
