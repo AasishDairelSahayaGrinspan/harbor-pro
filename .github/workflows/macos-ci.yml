@@ -12,7 +12,7 @@ concurrency:
 
 jobs:
   build-macos:
-    name: Test & Build Harbor Pro (macOS)
+    name: Test & Build Pier (macOS Universal)
     runs-on: macos-latest
 
     steps:
@@ -30,8 +30,10 @@ jobs:
           node-version: 22
           cache: pnpm
 
-      - name: Setup Rust toolchain
+      - name: Setup Rust toolchain (arm64 + x86_64)
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Cache Rust build artifacts
         uses: swatinem/rust-cache@v2
@@ -47,22 +49,27 @@ jobs:
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
-      - name: Build macOS .app bundle
-        run: pnpm tauri build --bundles app
+      - name: Build macOS Universal .app bundle
+        run: pnpm tauri build --target universal-apple-darwin --bundles app
 
-      - name: Ad-hoc sign and verify .app bundle
+      - name: Verify Universal slices, ad-hoc sign, and verify .app bundle
         run: |
-          codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/Harbor Pro.app"
-          codesign --verify --deep --strict "src-tauri/target/release/bundle/macos/Harbor Pro.app"
+          APP_PATH="src-tauri/target/universal-apple-darwin/release/bundle/macos/Pier.app"
+          ARCHS="$(lipo -archs "$APP_PATH/Contents/MacOS/"*)"
+          echo "Built architectures: $ARCHS"
+          echo "$ARCHS" | grep -q "arm64"
+          echo "$ARCHS" | grep -q "x86_64"
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
 
-      - name: Package Harbor Pro.app artifact
+      - name: Package Pier.app artifact
         run: |
-          cd "src-tauri/target/release/bundle/macos"
-          ditto -c -k --sequesterRsrc --keepParent "Harbor Pro.app" "${{ github.workspace }}/Harbor-Pro-macOS.zip"
+          cd "src-tauri/target/universal-apple-darwin/release/bundle/macos"
+          ditto -c -k --sequesterRsrc --keepParent "Pier.app" "${{ github.workspace }}/Pier-macOS.zip"
 
-      - name: Upload Harbor Pro.app artifact
+      - name: Upload Pier.app artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Harbor-Pro-macOS
-          path: Harbor-Pro-macOS.zip
+          name: Pier-macOS
+          path: Pier-macOS.zip
           retention-days: 14

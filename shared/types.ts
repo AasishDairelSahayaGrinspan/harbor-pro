@@ -1,4 +1,6 @@
-export type WorkspaceId = "disk-map" | "smart-clean" | "duplicates" | "finder";
+export type WorkspaceId = "disk-map" | "smart-clean" | "duplicates" | "finder" | "apps";
+
+export type ThemeMode = "system" | "light" | "dark";
 
 export type RiskTier = "safe" | "review" | "protected";
 
@@ -359,6 +361,7 @@ export interface FinderListRequest {
   query?: string | null;
   tagColor?: number | null;
   includeHidden?: boolean;
+  recursive?: boolean;
   sortBy?: SortField;
   sortAsc?: boolean;
   offset?: number;
@@ -515,4 +518,37 @@ export interface AppUninstallResult {
   failedCount: number;
   reclaimedBytes: number;
   errors: string[];
+}
+
+export interface PathSizeResult {
+  path: string;
+  logicalBytes: number;
+  allocatedBytes: number;
+  fileCount: number;
+}
+
+export interface TrashInfo {
+  itemCount: number;
+  totalBytes: number;
+}
+
+export interface InstalledAppInfo {
+  name: string;
+  bundleFilename: string;
+  path: string;
+  bundleId?: string | null;
+  version?: string | null;
+  minMacos?: string | null;
+  appSizeBytes: number;
+  leftoversCount: number;
+  leftoversBytes: number;
+  totalSizeBytes: number;
+  modifiedMs: number;
+  isSystemApp: boolean;
+  isSelf: boolean;
+}
+
+export interface FsChangeEvent {
+  paneId: string;
+  path: string;
 }

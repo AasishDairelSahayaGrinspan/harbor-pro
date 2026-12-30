@@ -4,7 +4,7 @@ use crate::macos;
 use crate::models::{
     AppBundleMeta, AppInstallInspection, AppInstallRequest, AppInstallResult, AppLeftoverItem,
     AppUninstallInspection, AppUninstallRequest, AppUninstallResult, AuditItemRecord, CleanupBatch,
-    DeletionMode, RiskTier,
+    DeletionMode, InstalledAppInfo, RiskTier,
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
@@ -200,8 +200,8 @@ pub fn is_uninstallable_app(app_path: &Path) -> Result<()> {
         if bid_l.starts_with("com.apple.") {
             return Err(anyhow!("Apple system app ({}) cannot be uninstalled.", bid));
         }
-        if bid_l == "com.harborpro.app" {
-            return Err(anyhow!("Harbor Pro cannot uninstall itself while running."));
+        if bid_l == "com.pier.app" || bid_l == "com.harborpro.app" {
+            return Err(anyhow!("Pier cannot uninstall itself while running."));
         }
     }
 
@@ -897,4 +897,93 @@ end run"#;
         reclaimed_bytes,
         errors,
     })
+}
+
+pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
+    let mut roots = vec![PathBuf::from("/Applications")];
+    let home = dirs::home_dir();
+    if let Some(ref h) = home {
+        roots.push(h.join("Applications"));
+    }
+    let lib_root = home.as_ref().map(|h| h.join("Library"));
+
+    let mut seen = HashSet::new();
+    let mut apps = Vec::new();
+
+    for root in roots {
+        let Ok(read) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in read.flatten() {
+            let p = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                continue;
+            }
+            let is_app = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("app"))
+                .unwrap_or(false);
+            if !is_app {
+                continue;
+            }
+            let path_str = p.to_string_lossy().to_string();
+            if !seen.insert(path_str.clone()) {
+                continue;
+            }
+
+            let Ok(bm) = read_app_bundle_meta(&p) else {
+                continue;
+            };
+            let bid_l = bm
+                .bundle_id
+                .as_deref()
+                .map(|s| s.to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_sip = (meta.st_flags() & UF_RESTRICTED) != 0;
+            let is_system_app = is_sip || bid_l.starts_with("com.apple.");
+            let is_self = bid_l == "com.pier.app" || bid_l == "com.harborpro.app";
+
+            let (leftovers_count, leftovers_bytes) = if !is_system_app {
+                if let Some(ref lr) = lib_root {
+                    let lo = find_app_leftovers(lr, &bm.name, bm.bundle_id.as_deref());
+                    let b: u64 = lo.iter().map(|i| i.size_bytes).sum();
+                    (lo.len(), b)
+                } else {
+                    (0, 0)
+                }
+            } else {
+                (0, 0)
+            };
+
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+
+            apps.push(InstalledAppInfo {
+                name: bm.name,
+                bundle_filename: bm.bundle_filename,
+                path: path_str,
+                bundle_id: bm.bundle_id,
+                version: bm.version,
+                min_macos: bm.min_macos,
+                app_size_bytes: bm.size_bytes,
+                leftovers_count,
+                leftovers_bytes,
+                total_size_bytes: bm.size_bytes.saturating_add(leftovers_bytes),
+                modified_ms,
+                is_system_app,
+                is_self,
+            });
+        }
+    }
+
+    apps.sort_by(|a, b| b.total_size_bytes.cmp(&a.total_size_bytes));
+    Ok(apps)
 }

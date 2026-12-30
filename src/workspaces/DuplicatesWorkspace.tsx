@@ -1,6 +1,13 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { RiDeleteBinLine, RiFileCopyLine, RiSearchLine } from "@remixicon/react";
+import {
+  RiCloseLine,
+  RiDeleteBinLine,
+  RiEyeLine,
+  RiFileCopyLine,
+  RiFolderOpenLine,
+  RiSearchLine,
+} from "@remixicon/react";
 import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
@@ -14,7 +21,7 @@ import { toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi, isTauriRuntime } from "@/lib/tauri";
-import { formatBytes, formatRelativeDate } from "@/lib/format";
+import { formatBytes, formatRelativeDate, parentDir } from "@/lib/format";
 import { AnimatedBytes, MAC_EASE, PANEL_TRANSITION } from "@/lib/motion";
 import type { DuplicateGroup, SmartSelectionStrategy } from "@shared/types";
 
@@ -29,9 +36,11 @@ export function DuplicatesWorkspace() {
   const activeScanId = useHarborStore((s) => s.activeScanId);
   const dupResult = useHarborStore((s) => s.dupResult);
   const dupProgress = useHarborStore((s) => s.dupProgress);
+  const dupJobId = useHarborStore((s) => s.dupJobId);
   const isScanning = useHarborStore((s) => s.isScanningDuplicates);
   const setScanState = useHarborStore((s) => s.setScanState);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
+  const navigateFinder = useHarborStore((s) => s.navigateFinder);
 
   const [minSizeMb, setMinSizeMb] = useState("1");
   const [strategy, setStrategy] = useState<SmartSelectionStrategy>("KeepNewest");
@@ -58,12 +67,29 @@ export function DuplicatesWorkspace() {
       toast.info("Scan a folder in Disk Map first");
       return;
     }
-    setScanState({ isScanningDuplicates: true });
+    setScanState({ isScanningDuplicates: true, dupJobId: null });
     try {
-      await harborApi.startDuplicateScan(activeScanId, Number(minSizeMb) * 1024 * 1024);
+      const jobId = await harborApi.startDuplicateScan(
+        activeScanId,
+        Number(minSizeMb) * 1024 * 1024,
+      );
+      setScanState({ dupJobId: jobId });
     } catch (err) {
-      setScanState({ isScanningDuplicates: false });
+      setScanState({ isScanningDuplicates: false, dupJobId: null });
       toast.error("Duplicate scan failed", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
+
+  const handleCancelScan = async () => {
+    if (!dupJobId) return;
+    try {
+      await harborApi.cancelDuplicateScan(dupJobId);
+      setScanState({ isScanningDuplicates: false, dupJobId: null, dupProgress: null });
+      toast.info("Duplicate scan cancelled");
+    } catch (err) {
+      toast.error("Couldn't cancel duplicate scan", {
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -91,7 +117,7 @@ export function DuplicatesWorkspace() {
       const unselectedCount = g.files.filter((f) => !f.selected).length;
       if (!target.selected && unselectedCount <= 1) {
         toast.info("Keep at least one copy", {
-          description: "Harbor Pro prevents removing every copy in a duplicate group.",
+          description: "Pier prevents removing every copy in a duplicate group.",
         });
         return g;
       }
@@ -210,6 +236,17 @@ export function DuplicatesWorkspace() {
                 </SelectItem>
               ))}
             </Select>
+            {isScanning && (
+              <Button
+                variant="danger"
+                size="small"
+                leadingIcon={RiCloseLine}
+                disabled={!dupJobId}
+                onClick={() => void handleCancelScan()}
+              >
+                Cancel
+              </Button>
+            )}
             <Button
               variant="primary"
               size="small"
@@ -332,8 +369,30 @@ export function DuplicatesWorkspace() {
                               </div>
                             </div>
                           </div>
-                          <div className="flex shrink-0 items-center gap-4 text-caption-1-regular text-text-secondary">
-                            <span>{formatRelativeDate(file.modifiedMs)}</span>
+                          <div className="flex shrink-0 items-center gap-2 text-caption-1-regular text-text-secondary">
+                            <span className="hidden sm:inline">{formatRelativeDate(file.modifiedMs)}</span>
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              iconOnly
+                              leadingIcon={RiEyeLine}
+                              aria-label={`Quick Look ${file.name}`}
+                              title="Quick Look"
+                              onClick={() =>
+                                void harborApi
+                                  .triggerQuickLook(file.path)
+                                  .catch((err) => toast.error(String(err)))
+                              }
+                            />
+                            <Button
+                              variant="ghost"
+                              size="xs"
+                              iconOnly
+                              leadingIcon={RiFolderOpenLine}
+                              aria-label={`Open ${file.name} in Finder`}
+                              title="Open in Finder"
+                              onClick={() => navigateFinder(parentDir(file.path))}
+                            />
                             <span className="w-16 text-end font-mono text-body-2-medium text-text-primary tabular-nums">
                               {formatBytes(file.allocatedSize)}
                             </span>

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  RiAddLine,
   RiArrowLeftRightLine,
   RiArrowLeftSLine,
   RiArrowRightSLine,
@@ -12,6 +13,7 @@ import {
   RiEjectLine,
   RiEyeLine,
   RiFileCopy2Line,
+  RiFileCopyLine,
   RiFolderAddLine,
   RiFolder3Line,
   RiGalleryView2,
@@ -23,6 +25,7 @@ import {
   RiListCheck,
   RiMoreLine,
   RiPieChart2Line,
+  RiRestartLine,
   RiShareBoxLine,
   RiTerminalBoxLine,
 } from "@remixicon/react";
@@ -64,6 +67,7 @@ import {
   displayFinderPathTitle,
   formatBytes,
   isDiskImageExt,
+  isTrashFinderPath,
   isVirtualFinderPath,
   parentDir,
 } from "@/lib/format";
@@ -75,6 +79,26 @@ import type {
   ParsedFilterChip,
   SortField,
 } from "@shared/types";
+
+const DRAG_MIME = "application/x-pier-paths";
+
+function readDraggedPaths(dt: DataTransfer): string[] {
+  const raw = dt.getData(DRAG_MIME);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+interface FinderTabState {
+  id: string;
+  entries: string[];
+  index: number;
+  direction: number;
+}
 
 interface FinderPaneProps {
   paneId: "left" | "right";
@@ -107,6 +131,8 @@ export function FinderPane({
   const homeReady = useHarborStore((s) => s.homeReady);
   const activeScanId = useHarborStore((s) => s.activeScanId);
   const volumes = useHarborStore((s) => s.volumes);
+  const trashInfo = useHarborStore((s) => s.trashInfo);
+  const setTrashInfo = useHarborStore((s) => s.setTrashInfo);
   const viewMode = useHarborStore((s) => s.finderViewMode);
   const setViewMode = useHarborStore((s) => s.setFinderViewMode);
   const showHidden = useHarborStore((s) => s.finderShowHidden);
@@ -119,6 +145,8 @@ export function FinderPane({
   const setIconSize = useHarborStore((s) => s.setFinderIconSize);
   const dualPane = useHarborStore((s) => s.finderDualPane);
   const setDualPane = useHarborStore((s) => s.setFinderDualPane);
+  const finderClipboard = useHarborStore((s) => s.finderClipboard);
+  const setFinderClipboard = useHarborStore((s) => s.setFinderClipboard);
   const refreshNonce = useHarborStore((s) => s.finderRefreshNonce);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
   const setInspectorEntry = useHarborStore((s) => s.setInspectorEntry);
@@ -131,31 +159,34 @@ export function FinderPane({
   const appInstallOpen = useHarborStore((s) => s.appInstallPath !== null);
   const appUninstallOpen = useHarborStore((s) => s.appUninstallPath !== null);
 
-  const [navState, setNavState] = useState<{
-    entries: string[];
-    index: number;
-    direction: number;
-  }>({
-    entries: [initialPath],
-    index: 0,
-    direction: 1,
-  });
-  const path = navState.entries[navState.index] ?? initialPath;
+  const tabSeqRef = useRef(1);
+  const [tabs, setTabs] = useState<FinderTabState[]>([
+    { id: "tab-0", entries: [initialPath], index: 0, direction: 1 },
+  ]);
+  const [activeTabId, setActiveTabId] = useState("tab-0");
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId) ?? tabs[0],
+    [activeTabId, tabs],
+  );
+  const path = activeTab.entries[activeTab.index] ?? initialPath;
 
   const [query, setQuery] = useState("");
+  const [searchRecursive, setSearchRecursive] = useState(false);
   const [sortBy, setSortBy] = useState<SortField>("name");
   const [sortAsc, setSortAsc] = useState(true);
   const [entries, setEntries] = useState<FinderEntry[]>([]);
   const [chips, setChips] = useState<ParsedFilterChip[]>([]);
   const [folderKnownTotal, setFolderKnownTotal] = useState<number | null>(null);
   const [loading, setLoading] = useState(false);
+  const [localRefreshNonce, setLocalRefreshNonce] = useState(0);
+  const silentRefreshRef = useRef(false);
 
   const [selectedPaths, setSelectedPaths] = useState<Set<string>>(new Set());
   const [lastSelectedPath, setLastSelectedPath] = useState<string | null>(null);
   const [columnSelectedEntry, setColumnSelectedEntry] = useState<FinderEntry | null>(null);
   const [showPreviewPane, setShowPreviewPane] = useState(false);
 
-  // Inline rename & modal state (replaces broken WKWebView window.prompt!)
+  // Inline rename & modals (replaces broken WKWebView window.prompt!)
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [newFolderOpen, setNewFolderOpen] = useState(false);
@@ -164,28 +195,85 @@ export function FinderPane({
   const [modalRenameEntry, setModalRenameEntry] = useState<FinderEntry | null>(null);
   const [modalRenameValue, setModalRenameValue] = useState("");
   const [modalRenameError, setModalRenameError] = useState<string | null>(null);
+  const [goToOpen, setGoToOpen] = useState(false);
+  const [goToValue, setGoToValue] = useState("");
+  const [emptyBinOpen, setEmptyBinOpen] = useState(false);
+  const [emptyingBin, setEmptyingBin] = useState(false);
+  const [dropSegmentPath, setDropSegmentPath] = useState<string | null>(null);
+  const [paneDropActive, setPaneDropActive] = useState(false);
 
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
   const [actionMenuOpen, setActionMenuOpen] = useState(false);
 
   const lastExternalNonceRef = useRef(externalNavNonce);
+  const typeAheadRef = useRef<{ buffer: string; ts: number }>({ buffer: "", ts: 0 });
+
+  const clearSelectionState = useCallback(() => {
+    setSelectedPaths(new Set());
+    setLastSelectedPath(null);
+    setColumnSelectedEntry(null);
+    setRenamingPath(null);
+  }, []);
 
   const navigateTo = useCallback(
     (nextPath: string) => {
       if (!nextPath) return;
-      setNavState((prev) => {
-        if (prev.entries[prev.index] === nextPath) return prev;
-        const truncated = prev.entries.slice(0, prev.index + 1);
-        truncated.push(nextPath);
-        return { entries: truncated, index: truncated.length - 1, direction: 1 };
-      });
-      setSelectedPaths(new Set());
-      setLastSelectedPath(null);
-      setColumnSelectedEntry(null);
-      setRenamingPath(null);
+      setTabs((prev) =>
+        prev.map((tab) => {
+          if (tab.id !== activeTabId) return tab;
+          if (tab.entries[tab.index] === nextPath) return tab;
+          const truncated = tab.entries.slice(0, tab.index + 1);
+          truncated.push(nextPath);
+          return { ...tab, entries: truncated, index: truncated.length - 1, direction: 1 };
+        }),
+      );
+      clearSelectionState();
       onPathChange(nextPath);
     },
-    [onPathChange],
+    [activeTabId, clearSelectionState, onPathChange],
+  );
+
+  const openNewTab = useCallback(
+    (target?: string) => {
+      const dest = target ?? path ?? homeDir;
+      const id = `tab-${tabSeqRef.current++}`;
+      setTabs((prev) => [...prev, { id, entries: [dest], index: 0, direction: 1 }]);
+      setActiveTabId(id);
+      clearSelectionState();
+      onPathChange(dest);
+    },
+    [clearSelectionState, homeDir, onPathChange, path],
+  );
+
+  const closeTab = useCallback(
+    (id: string) => {
+      setTabs((prev) => {
+        if (prev.length <= 1) return prev;
+        const idx = prev.findIndex((t) => t.id === id);
+        if (idx === -1) return prev;
+        const next = prev.filter((t) => t.id !== id);
+        if (id === activeTabId) {
+          const fallback = next[Math.max(0, idx - 1)] ?? next[0];
+          setActiveTabId(fallback.id);
+          clearSelectionState();
+          onPathChange(fallback.entries[fallback.index]);
+        }
+        return next;
+      });
+    },
+    [activeTabId, clearSelectionState, onPathChange],
+  );
+
+  const selectTab = useCallback(
+    (id: string) => {
+      if (id === activeTabId) return;
+      const target = tabs.find((t) => t.id === id);
+      if (!target) return;
+      setActiveTabId(id);
+      clearSelectionState();
+      onPathChange(target.entries[target.index]);
+    },
+    [activeTabId, clearSelectionState, onPathChange, tabs],
   );
 
   // Sync external navigation from Sidebar / Disk Map / Command Palette
@@ -202,55 +290,84 @@ export function FinderPane({
   // Replace initial placeholder "~" once getHomeDir() finishes
   useEffect(() => {
     if (!homeReady || homeDir === "~") return;
-    if (paneId === "left" && navState.entries.length === 1 && navState.entries[0] === "~") {
-      setNavState({ entries: [homeDir], index: 0, direction: 1 });
+    if (paneId === "left" && tabs.length === 1 && tabs[0].entries.length === 1 && tabs[0].entries[0] === "~") {
+      setTabs([{ ...tabs[0], entries: [homeDir], index: 0, direction: 1 }]);
       onPathChange(homeDir);
     } else if (
       paneId === "right" &&
-      navState.entries.length === 1 &&
-      navState.entries[0].startsWith("~")
+      tabs.length === 1 &&
+      tabs[0].entries.length === 1 &&
+      tabs[0].entries[0].startsWith("~")
     ) {
       const resolved =
-        navState.entries[0] === "~" ? homeDir : navState.entries[0].replace("~", homeDir);
-      setNavState({ entries: [resolved], index: 0, direction: 1 });
+        tabs[0].entries[0] === "~" ? homeDir : tabs[0].entries[0].replace("~", homeDir);
+      setTabs([{ ...tabs[0], entries: [resolved], index: 0, direction: 1 }]);
       onPathChange(resolved);
     }
-  }, [homeDir, homeReady, navState.entries, onPathChange, paneId]);
+  }, [homeDir, homeReady, onPathChange, paneId, tabs]);
 
-  const canGoBack = navState.index > 0;
-  const canGoForward = navState.index < navState.entries.length - 1;
+  const canGoBack = activeTab.index > 0;
+  const canGoForward = activeTab.index < activeTab.entries.length - 1;
   const isVirtual = isVirtualFinderPath(path);
+  const isTrash = isTrashFinderPath(path);
   const canGoUp = !isVirtual && path !== "/" && path !== "~";
 
   const goBack = useCallback(() => {
-    if (navState.index <= 0) return;
-    const nextIdx = navState.index - 1;
-    const target = navState.entries[nextIdx];
-    setNavState((prev) => ({ ...prev, index: nextIdx, direction: -1 }));
-    setSelectedPaths(new Set());
-    setLastSelectedPath(null);
-    setColumnSelectedEntry(null);
-    setRenamingPath(null);
+    if (activeTab.index <= 0) return;
+    const nextIdx = activeTab.index - 1;
+    const target = activeTab.entries[nextIdx];
+    setTabs((prev) =>
+      prev.map((t) => (t.id === activeTabId ? { ...t, index: nextIdx, direction: -1 } : t)),
+    );
+    clearSelectionState();
     onPathChange(target);
-  }, [navState.entries, navState.index, onPathChange]);
+  }, [activeTab.entries, activeTab.index, activeTabId, clearSelectionState, onPathChange]);
 
   const goForward = useCallback(() => {
-    if (navState.index >= navState.entries.length - 1) return;
-    const nextIdx = navState.index + 1;
-    const target = navState.entries[nextIdx];
-    setNavState((prev) => ({ ...prev, index: nextIdx, direction: 1 }));
-    setSelectedPaths(new Set());
-    setLastSelectedPath(null);
-    setColumnSelectedEntry(null);
-    setRenamingPath(null);
+    if (activeTab.index >= activeTab.entries.length - 1) return;
+    const nextIdx = activeTab.index + 1;
+    const target = activeTab.entries[nextIdx];
+    setTabs((prev) =>
+      prev.map((t) => (t.id === activeTabId ? { ...t, index: nextIdx, direction: 1 } : t)),
+    );
+    clearSelectionState();
     onPathChange(target);
-  }, [navState.entries, navState.index, onPathChange]);
+  }, [activeTab.entries, activeTab.index, activeTabId, clearSelectionState, onPathChange]);
+
+  // Live FSEvents directory watcher
+  useEffect(() => {
+    const watchPath = isVirtual ? "" : path;
+    void harborApi.watchDirectory(paneId, watchPath).catch(() => {});
+    return () => {
+      void harborApi.watchDirectory(paneId, "").catch(() => {});
+    };
+  }, [isVirtual, paneId, path]);
+
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    void harborApi
+      .onFsChanged((ev) => {
+        if (ev.paneId === paneId || (!isVirtual && ev.path === path)) {
+          silentRefreshRef.current = true;
+          setLocalRefreshNonce((n) => n + 1);
+        }
+      })
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+    return () => {
+      unlisten?.();
+    };
+  }, [isVirtual, paneId, path]);
 
   // Load directory contents with stale-request cancellation
   useEffect(() => {
     if (!homeReady && path.startsWith("~")) return;
     let cancelled = false;
-    setLoading(true);
+    const silent = silentRefreshRef.current;
+    silentRefreshRef.current = false;
+    if (!silent) setLoading(true);
     void harborApi
       .finderListDirectory({
         path,
@@ -261,13 +378,13 @@ export function FinderPane({
         sortAsc,
         offset: 0,
         limit: 2500,
+        recursive: Boolean(query.trim() && searchRecursive && !isVirtual),
       })
       .then((res) => {
         if (cancelled) return;
         setEntries(res.entries);
         setChips(res.parsedChips);
         setFolderKnownTotal(res.folderKnownTotalSize);
-        // Prune any selection that no longer exists after delete/rename/refresh
         const validSet = new Set(res.entries.map((e) => e.path));
         setSelectedPaths((prev) => {
           let changed = false;
@@ -281,18 +398,20 @@ export function FinderPane({
       })
       .catch((err) => {
         if (cancelled) return;
-        toast.error("Couldn't read folder", {
-          description: err instanceof Error ? err.message : String(err),
-        });
+        if (!silent) {
+          toast.error("Couldn't read folder", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
       })
       .finally(() => {
-        if (!cancelled) setLoading(false);
+        if (!cancelled && !silent) setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [activeScanId, homeReady, path, query, refreshNonce, showHidden, sortAsc, sortBy]);
+  }, [activeScanId, homeReady, isVirtual, localRefreshNonce, path, query, refreshNonce, searchRecursive, showHidden, sortAsc, sortBy]);
 
   const selectedEntries = useMemo(() => {
     if (viewMode === "columns" && columnSelectedEntry) {
@@ -363,7 +482,7 @@ export function FinderPane({
   const startRenameFor = useCallback(
     (entry: FinderEntry) => {
       if (entry.riskTier === "protected") {
-        toast.info("Protected by Harbor Pro", {
+        toast.info("Protected by Pier", {
           description: entry.riskReason ?? "Protected items cannot be renamed.",
         });
         return;
@@ -446,12 +565,19 @@ export function FinderPane({
     }
   }, [bumpFinderRefresh, isVirtual, newFolderName, path]);
 
+  const refreshTrashInfo = useCallback(() => {
+    void harborApi
+      .getTrashInfo()
+      .then(setTrashInfo)
+      .catch(() => {});
+  }, [setTrashInfo]);
+
   const handleTrashEntries = useCallback(
     async (targets: FinderEntry[]) => {
       const allowed = targets.filter((e) => e.riskTier !== "protected");
       const blockedCount = targets.length - allowed.length;
       if (allowed.length === 0) {
-        toast.info("Protected by Harbor Pro", {
+        toast.info("Protected by Pier", {
           description: "System, Keychain, and app bundles cannot be moved to Bin.",
         });
         return;
@@ -471,6 +597,7 @@ export function FinderPane({
         setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
         setSelectedPaths(new Set());
         bumpFinderRefresh();
+        refreshTrashInfo();
 
         toast.success(`Moved ${res.succeededCount} item(s) to Bin`, {
           description:
@@ -487,6 +614,7 @@ export function FinderPane({
                     const h = await harborApi.getAuditHistory();
                     setScanState({ auditHistory: h, lastTrashBatchId: null });
                     bumpFinderRefresh();
+                    refreshTrashInfo();
                   } else if (rr.errors.length > 0) {
                     toast.error("Couldn't restore from Bin", {
                       description: rr.errors[0],
@@ -503,7 +631,7 @@ export function FinderPane({
         });
       }
     },
-    [bumpFinderRefresh, setScanState],
+    [bumpFinderRefresh, refreshTrashInfo, setScanState],
   );
 
   const handleDuplicateEntries = useCallback(
@@ -524,6 +652,187 @@ export function FinderPane({
     },
     [bumpFinderRefresh],
   );
+
+  const handleCopyEntries = useCallback(
+    (targets: FinderEntry[]) => {
+      if (targets.length === 0) return;
+      setFinderClipboard({ paths: targets.map((e) => e.path), mode: "copy" });
+      toast.info(`Copied ${targets.length} item${targets.length === 1 ? "" : "s"}`);
+    },
+    [setFinderClipboard],
+  );
+
+  const handlePasteEntries = useCallback(
+    async (forceMove = false) => {
+      if (isVirtual || !finderClipboard || finderClipboard.paths.length === 0) return;
+      const shouldMove = forceMove || finderClipboard.mode === "cut";
+      try {
+        if (shouldMove) {
+          const moved = await harborApi.finderMoveItems(finderClipboard.paths, path);
+          setFinderClipboard(null);
+          bumpFinderRefresh();
+          toast.success(`Moved ${moved} item(s) here`);
+        } else {
+          const copied = await harborApi.finderCopyItems(finderClipboard.paths, path);
+          setSelectedPaths(new Set(copied));
+          setLastSelectedPath(copied[0] ?? null);
+          bumpFinderRefresh();
+          toast.success(`Pasted ${copied.length} item(s)`);
+        }
+      } catch (err) {
+        toast.error(shouldMove ? "Couldn't move items" : "Couldn't paste items", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [bumpFinderRefresh, finderClipboard, isVirtual, path, setFinderClipboard],
+  );
+
+  const handleDropOnTarget = useCallback(
+    async (paths: string[], targetDir: string, copy: boolean) => {
+      if (paths.length === 0) return;
+      if (isTrashFinderPath(targetDir)) {
+        try {
+          const res = await harborApi.executeCleanup({
+            items: paths.map((p) => ({
+              id: p,
+              path: p,
+              riskTier: "review" as const,
+              sizeBytes: 0,
+            })),
+            mode: "MoveToTrash",
+            label: `Drag to Bin (${paths.length} item${paths.length === 1 ? "" : "s"})`,
+          });
+          const history = await harborApi.getAuditHistory();
+          setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
+          bumpFinderRefresh();
+          refreshTrashInfo();
+          toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+        } catch (err) {
+          toast.error("Couldn't move to Bin", {
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+        return;
+      }
+      if (isVirtualFinderPath(targetDir)) return;
+      const filtered = paths.filter((p) => {
+        if (p === targetDir) return false;
+        if (targetDir.startsWith(`${p}/`)) return false;
+        if (!copy && parentDir(p) === targetDir) return false;
+        return true;
+      });
+      if (filtered.length === 0) return;
+      try {
+        if (copy) {
+          const copied = await harborApi.finderCopyItems(filtered, targetDir);
+          toast.success(
+            `Copied ${copied.length} item(s) to ${displayFinderPathTitle(targetDir, homeDir)}`,
+          );
+        } else {
+          const moved = await harborApi.finderMoveItems(filtered, targetDir);
+          toast.success(
+            `Moved ${moved} item(s) to ${displayFinderPathTitle(targetDir, homeDir)}`,
+          );
+        }
+        bumpFinderRefresh();
+      } catch (err) {
+        toast.error(copy ? "Couldn't copy items" : "Couldn't move items", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [bumpFinderRefresh, homeDir, refreshTrashInfo, setScanState],
+  );
+
+  const handleCompressEntries = useCallback(
+    async (targets: FinderEntry[]) => {
+      const allowed = targets.filter((e) => e.riskTier !== "protected");
+      if (allowed.length === 0) {
+        toast.info("Protected by Pier", {
+          description: "Protected items cannot be compressed.",
+        });
+        return;
+      }
+      try {
+        const archivePath = await harborApi.finderCompressItems(allowed.map((e) => e.path));
+        setSelectedPaths(new Set([archivePath]));
+        setLastSelectedPath(archivePath);
+        bumpFinderRefresh();
+        toast.success(`Created archive`, {
+          description: archivePath.split("/").pop(),
+        });
+      } catch (err) {
+        toast.error("Couldn't compress items", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [bumpFinderRefresh],
+  );
+
+  const handleExtractEntry = useCallback(
+    async (entry: FinderEntry) => {
+      try {
+        const extracted = await harborApi.finderExtractArchive(entry.path);
+        bumpFinderRefresh();
+        toast.success(`Extracted ${entry.name}`, {
+          description: extracted,
+        });
+      } catch (err) {
+        toast.error(`Couldn't extract ${entry.name}`, {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [bumpFinderRefresh],
+  );
+
+  const handlePutBackEntries = useCallback(
+    async (targets: FinderEntry[]) => {
+      if (targets.length === 0) return;
+      try {
+        const res = await harborApi.putBackTrashItems(targets.map((e) => e.path));
+        if (res.restoredCount > 0) {
+          toast.success(`Put back ${res.restoredCount} item(s)`);
+        }
+        if (res.errors.length > 0) {
+          toast.error("Some items couldn't be restored", {
+            description: res.errors[0],
+          });
+        }
+        setSelectedPaths(new Set());
+        bumpFinderRefresh();
+        refreshTrashInfo();
+      } catch (err) {
+        toast.error("Couldn't put back items", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    },
+    [bumpFinderRefresh, refreshTrashInfo],
+  );
+
+  const handleEmptyBin = useCallback(async () => {
+    if (emptyingBin) return;
+    setEmptyingBin(true);
+    try {
+      const reclaimed = await harborApi.emptyTrash();
+      setEmptyBinOpen(false);
+      setSelectedPaths(new Set());
+      bumpFinderRefresh();
+      refreshTrashInfo();
+      toast.success("Emptied Bin", {
+        description: reclaimed > 0 ? `${formatBytes(reclaimed)} freed.` : "Bin is now empty.",
+      });
+    } catch (err) {
+      toast.error("Couldn't empty Bin", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setEmptyingBin(false);
+    }
+  }, [bumpFinderRefresh, emptyingBin, refreshTrashInfo]);
 
   const handleMoveToOtherPane = useCallback(async () => {
     if (!otherPanePath || isVirtualFinderPath(otherPanePath) || selectedEntries.length === 0) {
@@ -618,6 +927,20 @@ export function FinderPane({
     [navigateTo, openAppInstall, setVolumes],
   );
 
+  const handleGoToSubmit = useCallback(() => {
+    const raw = goToValue.trim();
+    if (!raw) return;
+    let resolved = raw;
+    if (raw === "~") {
+      resolved = homeDir;
+    } else if (raw.startsWith("~/")) {
+      resolved = `${homeDir.replace(/\/+$/, "")}${raw.slice(1)}`;
+    }
+    setGoToOpen(false);
+    setGoToValue("");
+    navigateTo(resolved);
+  }, [goToValue, homeDir, navigateTo]);
+
   const itemActions: FinderItemActions = useMemo(
     () => ({
       onOpen: (entry) => {
@@ -636,9 +959,20 @@ export function FinderPane({
           : [entry.path];
         onOpenBatchRename(batch);
       },
+      onCopy: (entry) => {
+        const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
+        handleCopyEntries(targets);
+      },
       onDuplicate: (entry) => {
         const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
         void handleDuplicateEntries(targets);
+      },
+      onCompress: (entry) => {
+        const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
+        void handleCompressEntries(targets);
+      },
+      onExtract: (entry) => {
+        void handleExtractEntry(entry);
       },
       onCopyPath: (entry) => {
         void navigator.clipboard?.writeText(entry.path);
@@ -670,6 +1004,10 @@ export function FinderPane({
         const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
         void handleTrashEntries(targets);
       },
+      onPutBack: (entry) => {
+        const targets = selectedPaths.has(entry.path) ? selectedEntries : [entry];
+        void handlePutBackEntries(targets);
+      },
       onMountImage: (entry) => {
         void handleMountImage(entry);
       },
@@ -685,8 +1023,12 @@ export function FinderPane({
     }),
     [
       bumpFinderRefresh,
+      handleCompressEntries,
+      handleCopyEntries,
       handleDuplicateEntries,
+      handleExtractEntry,
       handleMountImage,
+      handlePutBackEntries,
       handleTrashEntries,
       navigateTo,
       onOpenBatchRename,
@@ -709,7 +1051,10 @@ export function FinderPane({
       appInstallOpen ||
       appUninstallOpen ||
       newFolderOpen ||
-      modalRenameEntry
+      modalRenameEntry ||
+      goToOpen ||
+      emptyBinOpen ||
+      renamingPath
     ) {
       return;
     }
@@ -721,12 +1066,33 @@ export function FinderPane({
         target?.isContentEditable;
       if (typing) return;
 
-      // View mode shortcuts ⌘1..⌘4
+      // View mode & Finder shortcuts ⌘...
       if (e.metaKey && !e.shiftKey && !e.altKey) {
         if (e.key === "1") { e.preventDefault(); setViewMode("icons"); return; }
         if (e.key === "2") { e.preventDefault(); setViewMode("list"); return; }
         if (e.key === "3") { e.preventDefault(); setViewMode("columns"); return; }
         if (e.key === "4") { e.preventDefault(); setViewMode("gallery"); return; }
+        if (e.key.toLowerCase() === "t") { e.preventDefault(); openNewTab(); return; }
+        if (e.key.toLowerCase() === "w" && tabs.length > 1) {
+          e.preventDefault();
+          closeTab(activeTabId);
+          return;
+        }
+        if (e.key.toLowerCase() === "a") {
+          e.preventDefault();
+          setSelectedPaths(new Set(entries.map((it) => it.path)));
+          return;
+        }
+        if (e.key.toLowerCase() === "c" && selectedEntries.length > 0) {
+          e.preventDefault();
+          handleCopyEntries(selectedEntries);
+          return;
+        }
+        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual) {
+          e.preventDefault();
+          void handlePasteEntries(false);
+          return;
+        }
         if (e.key === "[") { e.preventDefault(); goBack(); return; }
         if (e.key === "]") { e.preventDefault(); goForward(); return; }
         if (e.key.toLowerCase() === "e" && currentEjectableVolume) {
@@ -759,6 +1125,12 @@ export function FinderPane({
           setNewFolderOpen(true);
           return;
         }
+        if (e.key.toLowerCase() === "g") {
+          e.preventDefault();
+          setGoToValue(isVirtual ? homeDir : path);
+          setGoToOpen(true);
+          return;
+        }
         if (e.key === ".") {
           e.preventDefault();
           setShowHidden(!showHidden);
@@ -777,11 +1149,23 @@ export function FinderPane({
           itemActions.onCopyPath(activeEntry);
           return;
         }
+        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual) {
+          e.preventDefault();
+          void handlePasteEntries(true);
+          return;
+        }
         if (e.key.toLowerCase() === "t" && !isVirtual) {
           e.preventDefault();
           void harborApi.openInTerminal(path);
           return;
         }
+      }
+
+      // Enter -> Rename active entry (macOS Finder convention)
+      if (e.key === "Enter" && activeEntry && !isVirtual && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        startRenameFor(activeEntry);
+        return;
       }
 
       // Space -> Native macOS Quick Look
@@ -805,37 +1189,69 @@ export function FinderPane({
           setSelectedPaths(new Set([nextEntry.path]));
           setLastSelectedPath(nextEntry.path);
         }
+        return;
+      }
+
+      // 750ms Finder type-ahead selection
+      if (
+        !e.metaKey &&
+        !e.ctrlKey &&
+        !e.altKey &&
+        e.key.length === 1 &&
+        e.key !== " " &&
+        entries.length > 0
+      ) {
+        const now = Date.now();
+        const prev = typeAheadRef.current;
+        const nextBuffer = now - prev.ts > 750 ? e.key.toLowerCase() : prev.buffer + e.key.toLowerCase();
+        typeAheadRef.current = { buffer: nextBuffer, ts: now };
+        const matched = entries.find((it) => it.name.toLowerCase().startsWith(nextBuffer));
+        if (matched) {
+          setSelectedPaths(new Set([matched.path]));
+          setLastSelectedPath(matched.path);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
     activeEntry,
+    activeTabId,
     appInstallOpen,
     appUninstallOpen,
     canGoUp,
+    closeTab,
     commandPaletteOpen,
     currentEjectableVolume,
+    emptyBinOpen,
     entries,
+    finderClipboard,
     goBack,
     goForward,
+    goToOpen,
+    handleCopyEntries,
     handleDuplicateEntries,
     handleEjectCurrentVolume,
+    handlePasteEntries,
     handleTrashEntries,
+    homeDir,
     isActivePane,
     isVirtual,
     itemActions,
     modalRenameEntry,
     navigateTo,
     newFolderOpen,
+    openNewTab,
     path,
     permanentDeleteOpen,
+    renamingPath,
     selectedEntries,
     setInspectorEntry,
     setShowHidden,
     setViewMode,
     showHidden,
     startRenameFor,
+    tabs.length,
   ]);
 
   // Build macOS Path Bar segments ("/", "Users", "dairel", "Downloads")
@@ -903,9 +1319,9 @@ export function FinderPane({
           <AnimatePresence mode="wait" initial={false}>
             <motion.h1
               key={path}
-              initial={{ opacity: 0, x: navState.direction * 6 }}
+              initial={{ opacity: 0, x: activeTab.direction * 6 }}
               animate={{ opacity: 1, x: 0 }}
-              exit={{ opacity: 0, x: navState.direction * -6 }}
+              exit={{ opacity: 0, x: activeTab.direction * -6 }}
               transition={FAST_TRANSITION}
               className="truncate text-headline-medium text-text-primary"
             >
@@ -928,6 +1344,28 @@ export function FinderPane({
               title={`Eject ${currentEjectableVolume.name} (⌘E)`}
             >
               Eject
+            </Button>
+          )}
+
+          {isTrash && selectedEntries.length > 0 && (
+            <Button
+              size="xs"
+              variant="secondary"
+              leadingIcon={RiRestartLine}
+              onClick={() => void handlePutBackEntries(selectedEntries)}
+            >
+              Put Back
+            </Button>
+          )}
+          {isTrash && (
+            <Button
+              size="xs"
+              variant="danger"
+              leadingIcon={RiDeleteBinLine}
+              disabled={(trashInfo?.itemCount ?? entries.length) === 0}
+              onClick={() => setEmptyBinOpen(true)}
+            >
+              Empty Bin…
             </Button>
           )}
         </div>
@@ -1050,6 +1488,27 @@ export function FinderPane({
             </DropdownTrigger>
             <DropdownPopover aria-label="Actions" variant="compact" placement="bottom end" className="w-56">
               <DropdownGroup>
+                <DropdownItem
+                  onSelect={() => {
+                    setActionMenuOpen(false);
+                    openNewTab();
+                  }}
+                >
+                  <RiAddLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                  <span className="flex-1 text-start">New Tab</span>
+                  <span className="text-caption-1-regular text-text-tertiary">⌘T</span>
+                </DropdownItem>
+                <DropdownItem
+                  onSelect={() => {
+                    setActionMenuOpen(false);
+                    setGoToValue(isVirtual ? homeDir : path);
+                    setGoToOpen(true);
+                  }}
+                >
+                  <RiFolder3Line className="size-4 text-foreground-icon-secondary" aria-hidden />
+                  <span className="flex-1 text-start">Go to Folder…</span>
+                  <span className="text-caption-1-regular text-text-tertiary">⇧⌘G</span>
+                </DropdownItem>
                 {!isVirtual && (
                   <DropdownItem
                     onSelect={() => {
@@ -1063,6 +1522,34 @@ export function FinderPane({
                     <span className="flex-1 text-start">New Folder</span>
                     <span className="text-caption-1-regular text-text-tertiary">⇧⌘N</span>
                   </DropdownItem>
+                )}
+                {!isVirtual && finderClipboard && finderClipboard.paths.length > 0 && (
+                  <>
+                    <DropdownItem
+                      onSelect={() => {
+                        setActionMenuOpen(false);
+                        void handlePasteEntries(false);
+                      }}
+                    >
+                      <RiFileCopyLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                      <span className="flex-1 text-start">
+                        Paste {finderClipboard.paths.length} Item(s)
+                      </span>
+                      <span className="text-caption-1-regular text-text-tertiary">⌘V</span>
+                    </DropdownItem>
+                    <DropdownItem
+                      onSelect={() => {
+                        setActionMenuOpen(false);
+                        void handlePasteEntries(true);
+                      }}
+                    >
+                      <RiArrowLeftRightLine className="size-4 text-foreground-icon-secondary" aria-hidden />
+                      <span className="flex-1 text-start">
+                        Move {finderClipboard.paths.length} Item(s) Here
+                      </span>
+                      <span className="text-caption-1-regular text-text-tertiary">⌥⌘V</span>
+                    </DropdownItem>
+                  </>
                 )}
                 {activeEntry && (
                   <>
@@ -1137,7 +1624,7 @@ export function FinderPane({
               {!isVirtual && (
                 <>
                   <DropdownDivider />
-                  <DropdownGroup label="Harbor Pro">
+                  <DropdownGroup label="Pier">
                     <DropdownItem
                       onSelect={() => {
                         setActionMenuOpen(false);
@@ -1200,7 +1687,7 @@ export function FinderPane({
             />
           )}
 
-          {/* Dual Pane Toggle (Harbor Pro power feature) */}
+          {/* Dual Pane Toggle (Pier power feature) */}
           {showWindowChromeControls && (
             <Button
               variant={dualPane ? "secondary" : "ghost"}
@@ -1212,7 +1699,7 @@ export function FinderPane({
             />
           )}
 
-          {/* macOS Finder Search Field (powered by Harbor Pro plain-English parser) */}
+          {/* macOS Finder Search Field (powered by Pier plain-English parser) */}
           <div className="w-[180px] sm:w-[216px]">
             <SearchField
               aria-label="Search folder"
@@ -1225,9 +1712,62 @@ export function FinderPane({
         </div>
       </header>
 
-      {/* Harbor Pro Plain-English Parsed Query Chips */}
+      {/* Finder Tab Bar (shown when 2+ tabs are open) */}
       <AnimatePresence initial={false}>
-        {chips.length > 0 && (
+        {tabs.length > 1 && (
+          <motion.div
+            initial={{ height: 0, opacity: 0 }}
+            animate={{ height: 32, opacity: 1 }}
+            exit={{ height: 0, opacity: 0 }}
+            transition={FAST_TRANSITION}
+            className="flex shrink-0 items-center gap-1 overflow-x-auto border-b border-separator-border bg-background-secondary-default/70 px-2"
+          >
+            {tabs.map((tab) => {
+              const tabPath = tab.entries[tab.index] ?? homeDir;
+              const isSelected = tab.id === activeTabId;
+              return (
+                <div
+                  key={tab.id}
+                  className={cx(
+                    "group flex h-6 max-w-[200px] min-w-[96px] flex-1 items-center gap-1.5 rounded-md px-2 text-caption-1-medium transition-colors",
+                    isSelected
+                      ? "bg-background-primary-default text-text-primary shadow-2xs ring-1 ring-separator-border"
+                      : "text-text-secondary hover:bg-background-primary-hover/70 hover:text-text-primary",
+                  )}
+                >
+                  <button
+                    type="button"
+                    onClick={() => selectTab(tab.id)}
+                    className="min-w-0 flex-1 cursor-pointer truncate text-start outline-none"
+                  >
+                    {displayFinderPathTitle(tabPath, homeDir)}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={`Close tab ${displayFinderPathTitle(tabPath, homeDir)}`}
+                    onClick={() => closeTab(tab.id)}
+                    className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded opacity-60 transition-opacity hover:bg-background-tertiary-default hover:opacity-100 outline-none focus-visible:ring-1 focus-visible:ring-border-focus-ring"
+                  >
+                    <RiCloseLine className="size-3" aria-hidden />
+                  </button>
+                </div>
+              );
+            })}
+            <Button
+              variant="ghost"
+              size="xs"
+              iconOnly
+              leadingIcon={RiAddLine}
+              aria-label="New tab (⌘T)"
+              onClick={() => openNewTab()}
+            />
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Pier Plain-English Parsed Query Chips & Recursive Search Scope */}
+      <AnimatePresence initial={false}>
+        {(chips.length > 0 || (query.trim().length > 0 && !isVirtual)) && (
           <motion.div
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: "auto", opacity: 1 }}
@@ -1235,39 +1775,80 @@ export function FinderPane({
             transition={FAST_TRANSITION}
             className="shrink-0 overflow-hidden border-b border-separator-border bg-background-secondary-default/45"
           >
-            <div className="flex flex-wrap items-center gap-1.5 px-3.5 py-1.5">
-              <span className="text-caption-1-medium text-text-tertiary">Filters:</span>
-              <AnimatePresence mode="popLayout">
-                {chips.map((c) => (
-                  <motion.span
-                    key={c.id}
-                    layout
-                    initial={{ opacity: 0, scale: 0.88 }}
-                    animate={{ opacity: 1, scale: 1 }}
-                    exit={{ opacity: 0, scale: 0.88 }}
-                    transition={FAST_TRANSITION}
-                  >
-                    <Chip variant="caption" color="blue" className="gap-1">
-                      <span>{c.label}</span>
-                      <button
-                        type="button"
-                        aria-label={`Remove ${c.label} filter`}
-                        onClick={() => removeParsedChip(c)}
-                        className="cursor-pointer rounded-sm opacity-75 hover:opacity-100 outline-none focus-visible:ring-1 focus-visible:ring-border-focus-ring"
-                      >
-                        <RiCloseLine className="size-3" aria-hidden />
-                      </button>
-                    </Chip>
-                  </motion.span>
-                ))}
-              </AnimatePresence>
+            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-1.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {chips.length > 0 && (
+                  <>
+                    <span className="text-caption-1-medium text-text-tertiary">Filters:</span>
+                    <AnimatePresence mode="popLayout">
+                      {chips.map((c) => (
+                        <motion.span
+                          key={c.id}
+                          layout
+                          initial={{ opacity: 0, scale: 0.88 }}
+                          animate={{ opacity: 1, scale: 1 }}
+                          exit={{ opacity: 0, scale: 0.88 }}
+                          transition={FAST_TRANSITION}
+                        >
+                          <Chip variant="caption" color="blue" className="gap-1">
+                            <span>{c.label}</span>
+                            <button
+                              type="button"
+                              aria-label={`Remove ${c.label} filter`}
+                              onClick={() => removeParsedChip(c)}
+                              className="cursor-pointer rounded-sm opacity-75 hover:opacity-100 outline-none focus-visible:ring-1 focus-visible:ring-border-focus-ring"
+                            >
+                              <RiCloseLine className="size-3" aria-hidden />
+                            </button>
+                          </Chip>
+                        </motion.span>
+                      ))}
+                    </AnimatePresence>
+                  </>
+                )}
+              </div>
+              {query.trim().length > 0 && !isVirtual && (
+                <SegmentedControl
+                  aria-label="Search scope"
+                  selectedKeys={new Set([searchRecursive ? "subfolders" : "folder"])}
+                  onSelectionChange={(keys) => {
+                    const first = [...keys][0];
+                    if (first) setSearchRecursive(first === "subfolders");
+                  }}
+                >
+                  <SegmentedControlItem id="folder">This Folder</SegmentedControlItem>
+                  <SegmentedControlItem id="subfolders">Subfolders</SegmentedControlItem>
+                </SegmentedControl>
+              )}
             </div>
           </motion.div>
         )}
       </AnimatePresence>
 
       {/* Active Finder View Canvas with smooth view-mode & preview transitions */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div
+        onDragOver={(e) => {
+          if (isVirtual || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+          setPaneDropActive(true);
+        }}
+        onDragLeave={(e) => {
+          if (e.currentTarget === e.target) setPaneDropActive(false);
+        }}
+        onDrop={(e) => {
+          setPaneDropActive(false);
+          const paths = readDraggedPaths(e.dataTransfer);
+          if (!isVirtual && paths.length > 0) {
+            e.preventDefault();
+            void handleDropOnTarget(paths, path, e.altKey);
+          }
+        }}
+        className={cx(
+          "flex min-h-0 flex-1 overflow-hidden",
+          paneDropActive && "ring-2 ring-inset ring-accent-500",
+        )}
+      >
         <AnimatePresence mode="wait" initial={false}>
           {viewMode === "list" && (
             <motion.div
@@ -1282,6 +1863,7 @@ export function FinderPane({
                 entries={entries}
                 loading={loading}
                 selectedPaths={selectedPaths}
+                activePath={activeEntry?.path ?? null}
                 renamingPath={renamingPath}
                 renameDraft={renameDraft}
                 onRenameDraftChange={setRenameDraft}
@@ -1293,6 +1875,8 @@ export function FinderPane({
                   setLastSelectedPath(null);
                 }}
                 onDoubleClick={itemActions.onOpen}
+                onDropOnFolder={handleDropOnTarget}
+                inTrash={isTrash}
                 actions={itemActions}
                 sortBy={sortBy}
                 sortAsc={sortAsc}
@@ -1325,6 +1909,8 @@ export function FinderPane({
                   setLastSelectedPath(null);
                 }}
                 onDoubleClick={itemActions.onOpen}
+                onDropOnFolder={handleDropOnTarget}
+                inTrash={isTrash}
                 actions={itemActions}
                 iconSize={iconSize}
               />
@@ -1352,6 +1938,7 @@ export function FinderPane({
                 selectedCount={selectedEntries.length}
                 selectedBytes={selectedBytes}
                 actions={itemActions}
+                inTrash={isTrash}
                 onSelectSingle={(entry) => {
                   onFocusPane();
                   setColumnSelectedEntry(entry);
@@ -1359,6 +1946,7 @@ export function FinderPane({
                   setLastSelectedPath(entry ? entry.path : null);
                 }}
                 onNavigate={navigateTo}
+                onDropOnFolder={handleDropOnTarget}
               />
             </motion.div>
           )}
@@ -1380,6 +1968,8 @@ export function FinderPane({
                 selectedBytes={selectedBytes}
                 onSelect={handleSelect}
                 onDoubleClick={itemActions.onOpen}
+                onDropOnFolder={handleDropOnTarget}
+                inTrash={isTrash}
                 actions={itemActions}
               />
             </motion.div>
@@ -1428,6 +2018,7 @@ export function FinderPane({
           >
             {pathSegments.map((seg, idx) => {
               const isLast = idx === pathSegments.length - 1;
+              const isDropTarget = dropSegmentPath === seg.fullPath;
               return (
                 <span key={seg.fullPath} className="inline-flex shrink-0 items-center gap-0.5">
                   {idx > 0 && (
@@ -1439,9 +2030,28 @@ export function FinderPane({
                   <button
                     type="button"
                     onClick={() => navigateTo(seg.fullPath)}
+                    onDragOver={(e) => {
+                      if (!e.dataTransfer.types.includes(DRAG_MIME)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                      setDropSegmentPath(seg.fullPath);
+                    }}
+                    onDragLeave={() => {
+                      if (dropSegmentPath === seg.fullPath) setDropSegmentPath(null);
+                    }}
+                    onDrop={(e) => {
+                      const paths = readDraggedPaths(e.dataTransfer);
+                      if (paths.length === 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDropSegmentPath(null);
+                      void handleDropOnTarget(paths, seg.fullPath, e.altKey);
+                    }}
                     className={cx(
                       "inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 transition-colors hover:bg-background-primary-hover hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                       isLast && "font-medium text-text-primary",
+                      isDropTarget && "bg-accent-50 ring-2 ring-accent-500",
                     )}
                   >
                     {seg.isRoot ? (
@@ -1577,6 +2187,97 @@ export function FinderPane({
           </Button>
           <Button variant="primary" onClick={() => void commitModalRename()}>
             Rename
+          </Button>
+        </ModalFooter>
+      </Modal>
+
+      {/* Go to Folder Modal (⇧⌘G) */}
+      <Modal
+        isOpen={goToOpen}
+        onOpenChange={setGoToOpen}
+        size="sm"
+      >
+        <ModalHeader
+          title="Go to Folder"
+          description="Jump directly to any path on your Mac."
+        />
+        <ModalBody className="flex flex-col gap-3">
+          <Input
+            label="Folder path"
+            autoFocus
+            placeholder="~/Downloads or /Applications"
+            value={goToValue}
+            onChange={setGoToValue}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") handleGoToSubmit();
+            }}
+          />
+          <div className="flex flex-wrap gap-1.5">
+            {[
+              "~",
+              "~/Desktop",
+              "~/Documents",
+              "~/Downloads",
+              "/Applications",
+              "/Volumes",
+              "~/Library/Caches",
+            ].map((target) => (
+              <Button
+                key={target}
+                variant="secondary"
+                size="xs"
+                onClick={() => {
+                  const resolved =
+                    target === "~"
+                      ? homeDir
+                      : target.startsWith("~/")
+                        ? `${homeDir.replace(/\/+$/, "")}${target.slice(1)}`
+                        : target;
+                  setGoToOpen(false);
+                  setGoToValue("");
+                  navigateTo(resolved);
+                }}
+              >
+                {target}
+              </Button>
+            ))}
+          </div>
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="secondary" onClick={() => setGoToOpen(false)}>
+            Cancel
+          </Button>
+          <Button variant="primary" disabled={!goToValue.trim()} onClick={handleGoToSubmit}>
+            Go
+          </Button>
+        </ModalFooter>
+      </Modal>
+
+      {/* Empty Bin Confirmation Modal */}
+      <Modal
+        isOpen={emptyBinOpen}
+        onOpenChange={(open) => {
+          if (!open && !emptyingBin) setEmptyBinOpen(false);
+        }}
+        role="alertdialog"
+        size="sm"
+        isDismissable={!emptyingBin}
+      >
+        <ModalHeader
+          title="Empty Bin permanently?"
+          description={`${trashInfo?.itemCount ?? entries.length} item(s) · ${formatBytes(trashInfo?.totalBytes ?? 0)} will be permanently erased and cannot be undone.`}
+        />
+        <ModalFooter>
+          <Button variant="secondary" disabled={emptyingBin} onClick={() => setEmptyBinOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="danger"
+            leadingIcon={RiDeleteBinLine}
+            disabled={emptyingBin}
+            onClick={() => void handleEmptyBin()}
+          >
+            {emptyingBin ? "Emptying…" : "Empty Bin"}
           </Button>
         </ModalFooter>
       </Modal>

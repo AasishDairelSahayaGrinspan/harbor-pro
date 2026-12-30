@@ -11,6 +11,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
@@ -63,10 +64,42 @@ pub fn find_duplicates_sync(
     job_id: String,
     index: &ScanIndex,
     min_size_bytes: u64,
+    on_progress: impl FnMut(DuplicateProgressEvent),
+) -> DuplicateScanResult {
+    find_duplicates_sync_cancellable(job_id, index, min_size_bytes, None, on_progress)
+}
+
+pub fn find_duplicates_sync_cancellable(
+    job_id: String,
+    index: &ScanIndex,
+    min_size_bytes: u64,
+    cancel_flag: Option<&AtomicBool>,
     mut on_progress: impl FnMut(DuplicateProgressEvent),
 ) -> DuplicateScanResult {
     let start = Instant::now();
     let min_sz = min_size_bytes.max(1);
+    let cancelled = || cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false);
+
+    let cancelled_result = |job_id: String, on_progress: &mut dyn FnMut(DuplicateProgressEvent)| {
+        on_progress(DuplicateProgressEvent {
+            job_id: job_id.clone(),
+            stage: DuplicateStage::Failed,
+            processed: 0,
+            total: 0,
+            groups_found: 0,
+            reclaimable_bytes: 0,
+            message: "Duplicate scan cancelled".into(),
+        });
+        DuplicateScanResult {
+            job_id,
+            scan_id: index.id.clone(),
+            total_groups: 0,
+            total_duplicate_files: 0,
+            total_reclaimable_bytes: 0,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            groups: Vec::new(),
+        }
+    };
 
     // Stage 1: Exact byte size grouping (exclude hardlink twins sharing (dev, ino))
     let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
@@ -105,6 +138,10 @@ pub fn find_duplicates_sync(
         ),
     });
 
+    if cancelled() {
+        return cancelled_result(job_id, &mut on_progress);
+    }
+
     // Stage 2: Partial BLAKE3 (first/middle/last 16KB)
     let partial_input: Vec<usize> = size_candidates
         .into_iter()
@@ -113,10 +150,17 @@ pub fn find_duplicates_sync(
     let partial_results: Vec<(String, usize)> = partial_input
         .par_iter()
         .filter_map(|&id| {
+            if cancelled() {
+                return None;
+            }
             let n = &index.nodes[id];
             partial_blake3(Path::new(&n.path), n.logical_size).map(|h| (h, id))
         })
         .collect();
+
+    if cancelled() {
+        return cancelled_result(job_id, &mut on_progress);
+    }
 
     let mut by_partial: HashMap<String, Vec<usize>> = HashMap::new();
     for (h, id) in partial_results {
@@ -138,14 +182,25 @@ pub fn find_duplicates_sync(
         message: format!("Partial hash narrowed to {} candidates", full_input.len()),
     });
 
+    if cancelled() {
+        return cancelled_result(job_id, &mut on_progress);
+    }
+
     // Stage 3: Full streaming BLAKE3
     let full_results: Vec<(String, usize)> = full_input
         .par_iter()
         .filter_map(|&id| {
+            if cancelled() {
+                return None;
+            }
             let n = &index.nodes[id];
             full_blake3(Path::new(&n.path)).map(|h| (h, id))
         })
         .collect();
+
+    if cancelled() {
+        return cancelled_result(job_id, &mut on_progress);
+    }
 
     let mut by_full: HashMap<String, Vec<usize>> = HashMap::new();
     for (h, id) in full_results {
@@ -218,16 +273,30 @@ pub fn find_duplicates_sync(
 pub fn start_duplicate_scan_job(
     app: AppHandle,
     dup_results: Arc<DashMap<String, DuplicateScanResult>>,
+    dup_cancels: Arc<DashMap<String, Arc<AtomicBool>>>,
     index: Arc<ScanIndex>,
     min_size_bytes: u64,
 ) -> Result<String> {
     let job_id = Uuid::new_v4().to_string();
     let jid = job_id.clone();
+    let cancel_flag = Arc::new(AtomicBool::new(false));
+    dup_cancels.insert(job_id.clone(), cancel_flag.clone());
+
     std::thread::spawn(move || {
-        let res = find_duplicates_sync(jid.clone(), &index, min_size_bytes, |ev| {
-            let _ = app.emit("duplicates:progress", ev);
-        });
-        dup_results.insert(jid, res.clone());
+        let res = find_duplicates_sync_cancellable(
+            jid.clone(),
+            &index,
+            min_size_bytes,
+            Some(cancel_flag.as_ref()),
+            |ev| {
+                let _ = app.emit("duplicates:progress", ev);
+            },
+        );
+        let was_cancelled = cancel_flag.load(Ordering::Relaxed);
+        dup_cancels.remove(&jid);
+        if !was_cancelled {
+            dup_results.insert(jid, res.clone());
+        }
         let _ = app.emit("duplicates:complete", res);
     });
     Ok(job_id)

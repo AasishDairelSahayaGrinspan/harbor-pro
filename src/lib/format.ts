@@ -75,7 +75,11 @@ export function formatFinderDate(timestampMs: number): string {
 }
 
 export function isVirtualFinderPath(path: string): boolean {
-  return path.startsWith("harbor://");
+  return path.startsWith("pier://") || path.startsWith("harbor://");
+}
+
+export function isTrashFinderPath(path: string): boolean {
+  return path === "pier://trash" || path === "harbor://trash";
 }
 
 export function parentDir(path: string): string {
@@ -88,9 +92,10 @@ export function parentDir(path: string): string {
 
 export function baseName(path: string): string {
   if (path === "/") return "Macintosh HD";
-  if (path === "harbor://recents") return "Recents";
-  if (path.startsWith("harbor://tag/")) {
-    const colorIdx = Number(path.slice("harbor://tag/".length));
+  if (path === "pier://recents" || path === "harbor://recents") return "Recents";
+  if (isTrashFinderPath(path)) return "Bin";
+  if (path.startsWith("pier://tag/") || path.startsWith("harbor://tag/")) {
+    const colorIdx = Number(path.split("/").pop());
     return FINDER_TAG_COLORS.find((c) => c.index === colorIdx)?.label ?? "Tagged";
   }
   const trimmed = path.endsWith("/") ? path.slice(0, -1) : path;
@@ -99,9 +104,10 @@ export function baseName(path: string): string {
 }
 
 export function displayFinderPathTitle(path: string, homeDir: string): string {
-  if (path === "harbor://recents") return "Recents";
-  if (path.startsWith("harbor://tag/")) {
-    const colorIdx = Number(path.slice("harbor://tag/".length));
+  if (path === "pier://recents" || path === "harbor://recents") return "Recents";
+  if (isTrashFinderPath(path)) return "Bin";
+  if (path.startsWith("pier://tag/") || path.startsWith("harbor://tag/")) {
+    const colorIdx = Number(path.split("/").pop());
     const found = FINDER_TAG_COLORS.find((c) => c.index === colorIdx);
     return found ? `${found.label} Tag` : "Tagged";
   }
@@ -140,6 +146,18 @@ export function isDiskImageExt(ext: string): boolean {
 export function isPkgExt(ext: string): boolean {
   const lower = ext.toLowerCase();
   return lower === "pkg" || lower === "mpkg";
+}
+
+export function isArchiveName(name: string): boolean {
+  const l = name.toLowerCase();
+  return (
+    l.endsWith(".zip") ||
+    l.endsWith(".tar") ||
+    l.endsWith(".tar.gz") ||
+    l.endsWith(".tgz") ||
+    l.endsWith(".tar.bz2") ||
+    l.endsWith(".tar.xz")
+  );
 }
 
 export function isAppBundleEntry(entry: { isDir: boolean; name: string }): boolean {

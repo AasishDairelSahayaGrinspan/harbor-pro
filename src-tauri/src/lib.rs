@@ -8,12 +8,13 @@ pub mod finder;
 pub mod macos;
 pub mod models;
 pub mod scanner;
+pub mod thumbs;
 
 use commands::AppState;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let state = AppState::new().expect("failed to initialize Harbor Pro state");
+    let state = AppState::new().expect("failed to initialize Pier state");
 
     tauri::Builder::default()
         .manage(state)
@@ -27,6 +28,7 @@ pub fn run() {
             commands::run_cleanup_classifier,
             commands::preview_cleanup,
             commands::start_duplicate_scan,
+            commands::cancel_duplicate_scan,
             commands::apply_smart_selection,
             commands::execute_cleanup,
             commands::get_audit_history,
@@ -45,10 +47,20 @@ pub fn run() {
             commands::batch_rename_preview,
             commands::batch_rename_execute,
             commands::finder_move_items,
+            commands::finder_copy_items,
+            commands::finder_compress_items,
+            commands::finder_extract_archive,
             commands::finder_create_entry,
             commands::finder_rename_item,
             commands::finder_duplicate_items,
             commands::finder_read_preview,
+            commands::get_file_thumbnail,
+            commands::get_path_size,
+            commands::watch_directory,
+            commands::get_trash_info,
+            commands::empty_trash,
+            commands::put_back_trash_items,
+            commands::list_installed_apps,
             commands::mount_disk_image,
             commands::unmount_volume,
             commands::inspect_app_installer,
@@ -58,7 +70,7 @@ pub fn run() {
             commands::uninstall_app,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Harbor Pro");
+        .expect("error while running Pier");
 }
 
 #[cfg(test)]
@@ -245,11 +257,11 @@ mod tests {
     fn finder_rename_duplicate_and_preview_work() {
         let dir = TempDir::new().unwrap();
         let src = dir.path().join("notes.md");
-        fs::write(&src, "# Harbor Pro\nHello Finder").unwrap();
+        fs::write(&src, "# Pier\nHello Finder").unwrap();
 
         let prev = finder::read_file_preview(&src.to_string_lossy()).unwrap();
         assert_eq!(prev.kind, "text");
-        assert!(prev.text_snippet.unwrap().contains("Harbor Pro"));
+        assert!(prev.text_snippet.unwrap().contains("Pier"));
 
         let dupes = finder::duplicate_items(&[src.to_string_lossy().to_string()]).unwrap();
         assert_eq!(dupes.len(), 1);
@@ -453,5 +465,112 @@ mod tests {
         assert!(!names.contains(&"com.other.app.plist"));
 
         assert!(apps::is_uninstallable_app(Path::new("/System/Applications/Safari.app")).is_err());
+    }
+
+    #[test]
+    fn finder_copy_and_compress_extract_zip_work() {
+        let tmp = TempDir::new().unwrap();
+        let src_dir = tmp.path().join("src");
+        let dst_dir = tmp.path().join("dst");
+        fs::create_dir_all(&src_dir).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        let src_file = src_dir.join("hello.txt");
+        fs::write(&src_file, b"hello pier").unwrap();
+
+        let src_vec = vec![src_file.to_string_lossy().to_string()];
+        let dst_str = dst_dir.to_string_lossy().to_string();
+        let first = finder::copy_items(&src_vec, &dst_str).unwrap();
+        let second = finder::copy_items(&src_vec, &dst_str).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(second.len(), 1);
+        assert!(dst_dir.join("hello.txt").exists());
+        assert!(dst_dir.join("hello copy.txt").exists());
+
+        let zip_path = finder::compress_items(&src_vec).unwrap();
+        assert!(zip_path.ends_with(".zip"));
+        assert!(Path::new(&zip_path).exists());
+
+        let extracted_dir = finder::extract_archive(&zip_path).unwrap();
+        let extracted_path = Path::new(&extracted_dir);
+        assert!(extracted_path.is_dir());
+        let has_file = fs::read_dir(extracted_path)
+            .unwrap()
+            .flatten()
+            .any(|e| e.path().is_file());
+        assert!(has_file, "Extracted archive directory should contain a file");
+    }
+
+    #[test]
+    fn db_folder_sizes_persist_and_query_batch() {
+        let database = db::Database::open_in_memory().unwrap();
+        let entries = vec![
+            ("/tmp/pier_a".to_string(), 1024u64, 4096u64),
+            ("/tmp/pier_b".to_string(), 2048u64, 8192u64),
+        ];
+        database.save_folder_sizes(&entries).unwrap();
+
+        let query = vec![
+            "/tmp/pier_a/".to_string(),
+            "/tmp/pier_b".to_string(),
+            "/tmp/pier_missing".to_string(),
+        ];
+        let map = database.get_folder_sizes_batch(&query);
+        assert_eq!(map.get("/tmp/pier_a"), Some(&(1024, 4096)));
+        assert_eq!(map.get("/tmp/pier_b"), Some(&(2048, 8192)));
+        assert!(!map.contains_key("/tmp/pier_missing"));
+    }
+
+    #[test]
+    fn finder_recursive_search_finds_nested_matches() {
+        let tmp = TempDir::new().unwrap();
+        let nested = tmp.path().join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        fs::write(nested.join("report.pdf"), b"%PDF-1.4").unwrap();
+        fs::write(tmp.path().join("top.txt"), b"note").unwrap();
+
+        let res = finder::list_directory(
+            models::FinderListRequest {
+                path: tmp.path().to_string_lossy().to_string(),
+                scan_id: None,
+                query: Some("pdfs".into()),
+                tag_color: None,
+                include_hidden: false,
+                recursive: Some(true),
+                sort_by: None,
+                sort_asc: None,
+                offset: None,
+                limit: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(res.entries.len(), 1);
+        assert_eq!(res.entries[0].name, "report.pdf");
+    }
+
+    #[test]
+    fn app_icon_icns_resolution_from_info_plist() {
+        let tmp = TempDir::new().unwrap();
+        let app_dir = tmp.path().join("Sample.app");
+        let contents = app_dir.join("Contents");
+        let resources = contents.join("Resources");
+        fs::create_dir_all(&resources).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            concat!(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n",
+                "<plist version=\"1.0\"><dict>\n",
+                "  <key>CFBundleIconFile</key><string>AppIcon</string>\n",
+                "</dict></plist>\n"
+            ),
+        )
+        .unwrap();
+        let expected_icns = resources.join("AppIcon.icns");
+        fs::write(&expected_icns, b"icns").unwrap();
+
+        let resolved = thumbs::resolve_app_icon_icns(&app_dir);
+        assert_eq!(resolved.as_deref(), Some(expected_icns.as_path()));
     }
 }

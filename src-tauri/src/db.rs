@@ -2,6 +2,7 @@ use crate::models::{AuditItemRecord, CleanupBatch, DeletionMode, RiskTier};
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rusqlite::{params, Connection};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -14,10 +15,10 @@ impl Database {
         let base = dirs::data_local_dir()
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
-        let dir = base.join("com.harborpro.app");
+        let dir = base.join("com.pier.app");
         std::fs::create_dir_all(&dir)
             .with_context(|| format!("failed to create app data dir {}", dir.display()))?;
-        Self::open_at(&dir.join("harbor_pro.sqlite"))
+        Self::open_at(&dir.join("pier.sqlite"))
     }
 
     pub fn open_at(path: &Path) -> Result<Self> {
@@ -67,6 +68,13 @@ impl Database {
                 risk_tier TEXT NOT NULL,
                 restored INTEGER NOT NULL DEFAULT 0,
                 error TEXT
+            );
+
+            CREATE TABLE IF NOT EXISTS folder_sizes (
+                path TEXT PRIMARY KEY,
+                logical_size INTEGER NOT NULL,
+                allocated_size INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
             );
             "#,
         )?;
@@ -259,5 +267,84 @@ impl Database {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    pub fn save_folder_sizes(&self, entries: &[(String, u64, u64)]) -> Result<()> {
+        if entries.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = Utc::now().timestamp_millis();
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO folder_sizes (path, logical_size, allocated_size, updated_at_ms)
+                 VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(path) DO UPDATE SET
+                   logical_size = excluded.logical_size,
+                   allocated_size = excluded.allocated_size,
+                   updated_at_ms = excluded.updated_at_ms",
+            )?;
+            for (path, logical, allocated) in entries.iter().take(50_000) {
+                stmt.execute(params![path, *logical as i64, *allocated as i64, now])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn get_folder_size(&self, path: &str) -> Option<(u64, u64)> {
+        let conn = self.conn.lock().unwrap();
+        let normalized = if path.len() > 1 {
+            path.trim_end_matches('/')
+        } else {
+            path
+        };
+        conn.query_row(
+            "SELECT logical_size, allocated_size FROM folder_sizes WHERE path = ?1",
+            params![normalized],
+            |row| Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64)),
+        )
+        .ok()
+    }
+
+    pub fn get_folder_sizes_batch(&self, paths: &[String]) -> HashMap<String, (u64, u64)> {
+        let mut out = HashMap::new();
+        if paths.is_empty() {
+            return out;
+        }
+        let conn = self.conn.lock().unwrap();
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT logical_size, allocated_size FROM folder_sizes WHERE path = ?1",
+        ) else {
+            return out;
+        };
+        for raw in paths {
+            let norm = if raw.len() > 1 {
+                raw.trim_end_matches('/')
+            } else {
+                raw.as_str()
+            };
+            if let Ok(pair) = stmt.query_row(params![norm], |row| {
+                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
+            }) {
+                out.insert(norm.to_string(), pair);
+            }
+        }
+        out
+    }
+
+    pub fn find_audit_original_for_trash(&self, trash_path: &str) -> Option<(String, String, String)> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT batch_id, id, original_path
+             FROM audit_items
+             WHERE trash_path = ?1 AND restored = 0 AND error IS NULL
+             ORDER BY rowid DESC
+             LIMIT 1",
+            params![trash_path],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .ok()
     }
 }

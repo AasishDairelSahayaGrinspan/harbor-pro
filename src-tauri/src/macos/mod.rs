@@ -38,9 +38,9 @@ pub fn check_full_disk_access() -> PermissionStatus {
     }
 
     let guidance = if any_readable {
-        "Full Disk Access is active. Harbor Pro can inspect Mail, Safari, Time Machine, and protected Library folders.".into()
+        "Full Disk Access is active. Pier can inspect Mail, Safari, Time Machine, and protected Library folders.".into()
     } else {
-        "Grant Full Disk Access in System Settings → Privacy & Security → Full Disk Access so Harbor Pro can map caches, iOS backups, and Trash accurately.".into()
+        "Grant Full Disk Access in System Settings → Privacy & Security → Full Disk Access so Pier can map caches, iOS backups, and Bin accurately.".into()
     };
 
     PermissionStatus {

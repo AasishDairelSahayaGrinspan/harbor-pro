@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Button } from "@/components/base/buttons/button";
+import { Checkbox } from "@/components/base/checkbox/checkbox";
 import {
   Drawer,
   DrawerBody,
@@ -43,23 +44,34 @@ export function FinderWorkspace({
   const [renameMode, setRenameMode] = useState<"regex" | "sequential" | "case" | "affix">("regex");
   const [pattern, setPattern] = useState("");
   const [replacement, setReplacement] = useState("");
+  const [caseInsensitive, setCaseInsensitive] = useState(false);
   const [prefix, setPrefix] = useState("file_");
   const [suffix, setSuffix] = useState("");
+  const [seqStart, setSeqStart] = useState("1");
+  const [seqPadding, setSeqPadding] = useState("3");
   const [caseMode, setCaseMode] = useState<"lower" | "upper" | "title" | "kebab" | "snake">("kebab");
   const [preview, setPreview] = useState<RenamePreview | null>(null);
 
   const currentRule: RenameRule = useMemo(() => {
     if (renameMode === "regex") {
-      return { kind: "regex", pattern, replacement, caseInsensitive: false };
+      return { kind: "regex", pattern, replacement, caseInsensitive };
     }
     if (renameMode === "sequential") {
-      return { kind: "sequential", prefix, start: 1, padding: 3, suffix };
+      const parsedStart = Number.parseInt(seqStart, 10);
+      const parsedPadding = Number.parseInt(seqPadding, 10);
+      return {
+        kind: "sequential",
+        prefix,
+        start: Number.isFinite(parsedStart) && parsedStart >= 0 ? parsedStart : 1,
+        padding: Number.isFinite(parsedPadding) && parsedPadding >= 1 ? Math.min(8, parsedPadding) : 1,
+        suffix,
+      };
     }
     if (renameMode === "case") {
       return { kind: "case", mode: caseMode };
     }
     return { kind: "affix", prefix, suffix };
-  }, [caseMode, pattern, prefix, renameMode, replacement, suffix]);
+  }, [caseInsensitive, caseMode, pattern, prefix, renameMode, replacement, seqPadding, seqStart, suffix]);
 
   useEffect(() => {
     if (!renameOpen || renameTargets.length === 0) {
@@ -199,6 +211,12 @@ export function FinderWorkspace({
                 value={replacement}
                 onChange={setReplacement}
               />
+              <Checkbox
+                isSelected={caseInsensitive}
+                onChange={setCaseInsensitive}
+              >
+                Case-insensitive matching
+              </Checkbox>
             </div>
           )}
 
@@ -206,6 +224,22 @@ export function FinderWorkspace({
             <div className="space-y-3">
               <Input label="Prefix" value={prefix} onChange={setPrefix} />
               <Input label="Suffix" value={suffix} onChange={setSuffix} />
+              {renameMode === "sequential" && (
+                <div className="grid grid-cols-2 gap-3">
+                  <Input
+                    label="Start number"
+                    type="number"
+                    value={seqStart}
+                    onChange={setSeqStart}
+                  />
+                  <Input
+                    label="Zero padding"
+                    type="number"
+                    value={seqPadding}
+                    onChange={setSeqPadding}
+                  />
+                </div>
+              )}
             </div>
           )}
 

@@ -20,8 +20,11 @@ import type {
   FinderListRequest,
   FinderListResponse,
   FinderTag,
+  FsChangeEvent,
+  InstalledAppInfo,
   MountImageResult,
   PagedChildren,
+  PathSizeResult,
   PermissionStatus,
   RenamePreview,
   RenameResult,
@@ -32,6 +35,7 @@ import type {
   ScanProgressEvent,
   SmartSelectionStrategy,
   SortField,
+  TrashInfo,
   TreemapPayload,
   VolumeInfo,
 } from "@shared/types";
@@ -47,7 +51,7 @@ export const harborApi = {
   },
 
   async startScan(targetPath: string, options: ScanOptions): Promise<string> {
-    if (!isTauriRuntime()) throw new Error("Scanning requires the Harbor Pro desktop app.");
+    if (!isTauriRuntime()) throw new Error("Scanning requires the Pier desktop app.");
     return invoke<string>("start_scan", { targetPath, options });
   },
 
@@ -136,7 +140,7 @@ export const harborApi = {
       return {
         fullDiskAccess: false,
         checkedPaths: [],
-        guidance: "Open Harbor Pro desktop app to check macOS Full Disk Access.",
+        guidance: "Open Pier desktop app to check macOS Full Disk Access.",
       };
     }
     return invoke<PermissionStatus>("check_full_disk_access");
@@ -234,30 +238,87 @@ export const harborApi = {
     return invoke<FilePreviewPayload>("finder_read_preview", { path });
   },
 
+  async cancelDuplicateScan(jobId: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("cancel_duplicate_scan", { jobId });
+  },
+
+  async finderCopyItems(sources: string[], targetDir: string): Promise<string[]> {
+    if (!isTauriRuntime()) throw new Error("Copying items requires the Pier desktop app.");
+    return invoke<string[]>("finder_copy_items", { sources, targetDir });
+  },
+
+  async finderCompressItems(sources: string[]): Promise<string> {
+    if (!isTauriRuntime()) throw new Error("Compressing items requires the Pier desktop app.");
+    return invoke<string>("finder_compress_items", { sources });
+  },
+
+  async finderExtractArchive(archivePath: string): Promise<string> {
+    if (!isTauriRuntime()) throw new Error("Extracting archives requires the Pier desktop app.");
+    return invoke<string>("finder_extract_archive", { archivePath });
+  },
+
+  async getFileThumbnail(path: string, maxSize = 128): Promise<string | null> {
+    if (!isTauriRuntime()) return null;
+    return invoke<string | null>("get_file_thumbnail", { path, maxSize });
+  },
+
+  async getPathSize(path: string): Promise<PathSizeResult> {
+    if (!isTauriRuntime()) {
+      return { path, logicalBytes: 0, allocatedBytes: 0, fileCount: 0 };
+    }
+    return invoke<PathSizeResult>("get_path_size", { path });
+  },
+
+  async watchDirectory(paneId: string, path: string): Promise<void> {
+    if (!isTauriRuntime()) return;
+    await invoke("watch_directory", { paneId, path });
+  },
+
+  async getTrashInfo(): Promise<TrashInfo> {
+    if (!isTauriRuntime()) return { itemCount: 0, totalBytes: 0 };
+    return invoke<TrashInfo>("get_trash_info");
+  },
+
+  async emptyTrash(): Promise<number> {
+    if (!isTauriRuntime()) throw new Error("Emptying the Bin requires the Pier desktop app.");
+    return invoke<number>("empty_trash");
+  },
+
+  async putBackTrashItems(trashPaths: string[]): Promise<RestoreResult> {
+    if (!isTauriRuntime()) throw new Error("Restoring items requires the Pier desktop app.");
+    return invoke<RestoreResult>("put_back_trash_items", { trashPaths });
+  },
+
+  async listInstalledApps(): Promise<InstalledAppInfo[]> {
+    if (!isTauriRuntime()) return [];
+    return invoke<InstalledAppInfo[]>("list_installed_apps");
+  },
+
   async mountDiskImage(imagePath: string): Promise<MountImageResult> {
     if (!isTauriRuntime()) {
-      throw new Error("Mounting disk images requires the Harbor Pro desktop app.");
+      throw new Error("Mounting disk images requires the Pier desktop app.");
     }
     return invoke<MountImageResult>("mount_disk_image", { imagePath });
   },
 
   async unmountVolume(mountPoint: string, force = false): Promise<string> {
     if (!isTauriRuntime()) {
-      throw new Error("Ejecting volumes requires the Harbor Pro desktop app.");
+      throw new Error("Ejecting volumes requires the Pier desktop app.");
     }
     return invoke<string>("unmount_volume", { mountPoint, force });
   },
 
   async inspectAppInstaller(path: string): Promise<AppInstallInspection> {
     if (!isTauriRuntime()) {
-      throw new Error("Inspecting installers requires the Harbor Pro desktop app.");
+      throw new Error("Inspecting installers requires the Pier desktop app.");
     }
     return invoke<AppInstallInspection>("inspect_app_installer", { path });
   },
 
   async installApp(request: AppInstallRequest): Promise<AppInstallResult> {
     if (!isTauriRuntime()) {
-      throw new Error("Installing apps requires the Harbor Pro desktop app.");
+      throw new Error("Installing apps requires the Pier desktop app.");
     }
     return invoke<AppInstallResult>("install_app", { request });
   },
@@ -269,16 +330,21 @@ export const harborApi = {
 
   async inspectAppUninstall(appPath: string): Promise<AppUninstallInspection> {
     if (!isTauriRuntime()) {
-      throw new Error("Uninstalling apps requires the Harbor Pro desktop app.");
+      throw new Error("Uninstalling apps requires the Pier desktop app.");
     }
     return invoke<AppUninstallInspection>("inspect_app_uninstall", { appPath });
   },
 
   async uninstallApp(request: AppUninstallRequest): Promise<AppUninstallResult> {
     if (!isTauriRuntime()) {
-      throw new Error("Uninstalling apps requires the Harbor Pro desktop app.");
+      throw new Error("Uninstalling apps requires the Pier desktop app.");
     }
     return invoke<AppUninstallResult>("uninstall_app", { request });
+  },
+
+  async onFsChanged(cb: (ev: FsChangeEvent) => void): Promise<UnlistenFn> {
+    if (!isTauriRuntime()) return () => {};
+    return listen<FsChangeEvent>("finder:fs-changed", (e) => cb(e.payload));
   },
 
   async onScanProgress(cb: (ev: ScanProgressEvent) => void): Promise<UnlistenFn> {

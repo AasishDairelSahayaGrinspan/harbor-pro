@@ -480,6 +480,7 @@ pub struct FinderListRequest {
     pub tag_color: Option<u8>,
     #[serde(default)]
     pub include_hidden: bool,
+    pub recursive: Option<bool>,
     pub sort_by: Option<SortField>,
     pub sort_asc: Option<bool>,
     pub offset: Option<usize>,
@@ -663,4 +664,45 @@ pub struct AppUninstallResult {
     pub failed_count: usize,
     pub reclaimed_bytes: u64,
     pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PathSizeResult {
+    pub path: String,
+    pub logical_bytes: u64,
+    pub allocated_bytes: u64,
+    pub file_count: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashInfo {
+    pub item_count: usize,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledAppInfo {
+    pub name: String,
+    pub bundle_filename: String,
+    pub path: String,
+    pub bundle_id: Option<String>,
+    pub version: Option<String>,
+    pub min_macos: Option<String>,
+    pub app_size_bytes: u64,
+    pub leftovers_count: usize,
+    pub leftovers_bytes: u64,
+    pub total_size_bytes: u64,
+    pub modified_ms: i64,
+    pub is_system_app: bool,
+    pub is_self: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsChangeEvent {
+    pub pane_id: String,
+    pub path: String,
 }

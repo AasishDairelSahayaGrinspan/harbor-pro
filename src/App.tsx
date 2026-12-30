@@ -4,6 +4,7 @@ import {
   RiApps2Line,
   RiArrowDownSLine,
   RiComputerLine,
+  RiDeleteBinLine,
   RiDiscLine,
   RiDownload2Line,
   RiEjectLine,
@@ -12,10 +13,12 @@ import {
   RiFolder3Line,
   RiHardDrive2Line,
   RiHome5Line,
+  RiMoonLine,
   RiPieChart2Line,
   RiSearchLine,
   RiShieldLine,
   RiSparklingLine,
+  RiSunLine,
   RiTimeLine,
   RiUsbLine,
 } from "@remixicon/react";
@@ -30,19 +33,27 @@ import { AppInstallModal } from "@/components/shell/AppInstallModal";
 import { AppUninstallModal } from "@/components/shell/AppUninstallModal";
 import { InspectorDrawer } from "@/components/shell/InspectorDrawer";
 import { PermanentDeleteModal } from "@/components/shell/PermanentDeleteModal";
+import { AppsWorkspace } from "@/workspaces/AppsWorkspace";
 import { DiskMapWorkspace } from "@/workspaces/DiskMapWorkspace";
 import { SmartCleanWorkspace } from "@/workspaces/SmartCleanWorkspace";
 import { DuplicatesWorkspace } from "@/workspaces/DuplicatesWorkspace";
 import { FinderWorkspace } from "@/workspaces/FinderWorkspace";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi, isTauriRuntime } from "@/lib/tauri";
-import { FINDER_TAG_COLORS, formatBytes, formatCount } from "@/lib/format";
+import {
+  FINDER_TAG_COLORS,
+  formatBytes,
+  formatCount,
+  isTrashFinderPath,
+  isVirtualFinderPath,
+} from "@/lib/format";
 import { AnimatedCount, FAST_TRANSITION, MAC_EASE, MAC_SPRING, PANEL_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
-import type { VolumeInfo, WorkspaceId } from "@shared/types";
+import type { ThemeMode, VolumeInfo, WorkspaceId } from "@shared/types";
 
 const TOOL_TITLES: Record<WorkspaceId, string> = {
   finder: "Finder",
+  apps: "App Manager",
   "disk-map": "Disk Map",
   "smart-clean": "Smart Clean",
   duplicates: "Duplicates",
@@ -97,7 +108,7 @@ function SidebarSection({
 function SidebarActivePill() {
   return (
     <motion.span
-      layoutId="finder-sidebar-pill"
+      layoutId="pier-sidebar-pill"
       transition={MAC_SPRING}
       aria-hidden
       className="pointer-events-none absolute inset-0 rounded-lg bg-background-tertiary-default shadow-2xs"
@@ -108,10 +119,14 @@ function SidebarActivePill() {
 export default function App() {
   const workspace = useHarborStore((s) => s.workspace);
   const setWorkspace = useHarborStore((s) => s.setWorkspace);
+  const themeMode = useHarborStore((s) => s.themeMode);
+  const setThemeMode = useHarborStore((s) => s.setThemeMode);
   const homeDir = useHarborStore((s) => s.homeDir);
   const setHomeDir = useHarborStore((s) => s.setHomeDir);
   const volumes = useHarborStore((s) => s.volumes);
   const setVolumes = useHarborStore((s) => s.setVolumes);
+  const trashInfo = useHarborStore((s) => s.trashInfo);
+  const setTrashInfo = useHarborStore((s) => s.setTrashInfo);
   const permissions = useHarborStore((s) => s.permissions);
   const setPermissions = useHarborStore((s) => s.setPermissions);
   const activeScanId = useHarborStore((s) => s.activeScanId);
@@ -122,25 +137,63 @@ export default function App() {
   const setCommandPaletteOpen = useHarborStore((s) => s.setCommandPaletteOpen);
   const lastTrashBatchId = useHarborStore((s) => s.lastTrashBatchId);
   const cleanupReport = useHarborStore((s) => s.cleanupReport);
+  const customCleanupRules = useHarborStore((s) => s.customCleanupRules);
   const finderPath = useHarborStore((s) => s.finderPath);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
+  const finderRefreshNonce = useHarborStore((s) => s.finderRefreshNonce);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
 
   const sidebarFade = useScrollFade();
 
   const [secFavorites, setSecFavorites] = useState(true);
-  const [secHarbor, setSecHarbor] = useState(true);
+  const [secTools, setSecTools] = useState(true);
   const [secLocations, setSecLocations] = useState(true);
   const [secTags, setSecTags] = useState(true);
+  const [dropTargetId, setDropTargetId] = useState<string | null>(null);
+  const [appsRefreshNonce, setAppsRefreshNonce] = useState(0);
+
+  // Sync .dark class with themeMode & OS appearance
+  useEffect(() => {
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const apply = () => {
+      const dark = themeMode === "dark" || (themeMode === "system" && mq.matches);
+      document.documentElement.classList.toggle("dark", dark);
+    };
+    apply();
+    if (themeMode === "system") {
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
+    }
+  }, [themeMode]);
+
+  const refreshVolumes = useCallback(async () => {
+    try {
+      const vols = await harborApi.getDiskVolumes();
+      setVolumes(vols);
+    } catch {
+      // Ignore transient volume errors
+    }
+  }, [setVolumes]);
+
+  const refreshTrashInfo = useCallback(async () => {
+    try {
+      const info = await harborApi.getTrashInfo();
+      setTrashInfo(info);
+    } catch {
+      // Ignore transient trash read errors
+    }
+  }, [setTrashInfo]);
 
   const hydrateFromScan = useCallback(
     async (scanId: string) => {
       try {
-        const [tm, report, audit, vols] = await Promise.all([
+        const rules = useHarborStore.getState().customCleanupRules;
+        const [tm, report, audit, vols, trash] = await Promise.all([
           harborApi.getTreemapBuckets(scanId, 0, 2, 1.5),
-          harborApi.runCleanupClassifier(scanId, []),
+          harborApi.runCleanupClassifier(scanId, rules),
           harborApi.getAuditHistory(),
           harborApi.getDiskVolumes(),
+          harborApi.getTrashInfo(),
         ]);
         const autoStaged = new Set<string>();
         for (const g of report.groups) {
@@ -152,6 +205,7 @@ export default function App() {
         }
         setStagedItemIds(autoStaged);
         setVolumes(vols);
+        setTrashInfo(trash);
         setScanState({
           activeScanId: scanId,
           treemap: tm,
@@ -165,8 +219,27 @@ export default function App() {
         });
       }
     },
-    [bumpFinderRefresh, setScanState, setStagedItemIds, setVolumes],
+    [bumpFinderRefresh, setScanState, setStagedItemIds, setTrashInfo, setVolumes],
   );
+
+  // Re-run classifier automatically when custom rules change on an active scan
+  const rulesSig = useMemo(
+    () => JSON.stringify(customCleanupRules),
+    [customCleanupRules],
+  );
+  useEffect(() => {
+    if (!activeScanId) return;
+    let cancelled = false;
+    void harborApi
+      .runCleanupClassifier(activeScanId, customCleanupRules)
+      .then((report) => {
+        if (!cancelled) setScanState({ cleanupReport: report });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScanId, rulesSig]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const hydrateRef = useRef(hydrateFromScan);
   hydrateRef.current = hydrateFromScan;
@@ -176,16 +249,18 @@ export default function App() {
     const unlisteners: Array<() => void> = [];
 
     const init = async () => {
-      const [home, vols, perms, audit] = await Promise.all([
+      const [home, vols, perms, audit, trash] = await Promise.all([
         harborApi.getHomeDir(),
         harborApi.getDiskVolumes(),
         harborApi.checkFullDiskAccess(),
         harborApi.getAuditHistory(),
+        harborApi.getTrashInfo(),
       ]);
       if (!active) return;
       setHomeDir(home);
       setVolumes(vols);
       setPermissions(perms);
+      setTrashInfo(trash);
       setScanState({ auditHistory: audit });
 
       const un1 = await harborApi.onScanProgress((ev) => {
@@ -213,7 +288,12 @@ export default function App() {
         setScanState({ dupProgress: ev });
       });
       const un4 = await harborApi.onDuplicateComplete((res) => {
-        setScanState({ isScanningDuplicates: false, dupResult: res });
+        setScanState({ isScanningDuplicates: false, dupJobId: null });
+        if (res.totalGroups === 0 && res.elapsedMs >= 0 && res.groups.length === 0) {
+          setScanState({ dupResult: res });
+          return;
+        }
+        setScanState({ dupResult: res });
         toast.success(`Found ${res.totalGroups} duplicate group(s)`, {
           description: `${formatBytes(res.totalReclaimableBytes)} reclaimable`,
         });
@@ -226,24 +306,22 @@ export default function App() {
       active = false;
       for (const u of unlisteners) u();
     };
-  }, [setHomeDir, setPermissions, setScanState, setVolumes]);
-
-  const refreshVolumes = useCallback(async () => {
-    try {
-      const vols = await harborApi.getDiskVolumes();
-      setVolumes(vols);
-    } catch {
-      // Ignore transient volume read errors
-    }
-  }, [setVolumes]);
+  }, [setHomeDir, setPermissions, setScanState, setTrashInfo, setVolumes]);
 
   useEffect(() => {
     const onFocus = () => {
       void refreshVolumes();
+      void refreshTrashInfo();
     };
     window.addEventListener("focus", onFocus);
     return () => window.removeEventListener("focus", onFocus);
-  }, [refreshVolumes]);
+  }, [refreshTrashInfo, refreshVolumes]);
+
+  useEffect(() => {
+    if (finderRefreshNonce > 0) {
+      void refreshTrashInfo();
+    }
+  }, [finderRefreshNonce, refreshTrashInfo]);
 
   const handleEjectVolume = useCallback(
     async (vol: VolumeInfo, force = false) => {
@@ -282,7 +360,7 @@ export default function App() {
     async (target?: string) => {
       const dest = target ?? homeDir;
       if (!isTauriRuntime()) {
-        toast.info("Open the Harbor Pro desktop app to scan local disks.");
+        toast.info("Open the Pier desktop app to scan local disks.");
         return;
       }
       setScanState({ isScanning: true, isScanPaused: false, scanTarget: dest });
@@ -337,11 +415,13 @@ export default function App() {
           .then(async (res) => {
             if (res.restoredCount > 0) {
               toast.success(`Restored ${res.restoredCount} item(s) from Bin`);
-              const [h, vols] = await Promise.all([
+              const [h, vols, trash] = await Promise.all([
                 harborApi.getAuditHistory(),
                 harborApi.getDiskVolumes(),
+                harborApi.getTrashInfo(),
               ]);
               setVolumes(vols);
+              setTrashInfo(trash);
               setScanState({ auditHistory: h, lastTrashBatchId: null });
               bumpFinderRefresh();
             } else if (res.errors.length > 0) {
@@ -353,21 +433,84 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [bumpFinderRefresh, lastTrashBatchId, setCommandPaletteOpen, setScanState, setVolumes]);
+  }, [bumpFinderRefresh, lastTrashBatchId, setCommandPaletteOpen, setScanState, setTrashInfo, setVolumes]);
+
+  const handleDropOnFavorite = async (
+    favId: string,
+    targetPath: string,
+    e: React.DragEvent,
+  ) => {
+    e.preventDefault();
+    setDropTargetId(null);
+    const raw = e.dataTransfer.getData("application/x-pier-paths");
+    if (!raw) return;
+    let paths: string[] = [];
+    try {
+      paths = JSON.parse(raw) as string[];
+    } catch {
+      return;
+    }
+    if (paths.length === 0) return;
+
+    if (isTrashFinderPath(targetPath)) {
+      try {
+        const res = await harborApi.executeCleanup({
+          items: paths.map((p) => ({
+            id: p,
+            path: p,
+            riskTier: "review",
+            sizeBytes: 0,
+          })),
+          mode: "MoveToTrash",
+          label: `Bin (${paths.length} item${paths.length === 1 ? "" : "s"})`,
+        });
+        const [h, trash] = await Promise.all([
+          harborApi.getAuditHistory(),
+          harborApi.getTrashInfo(),
+        ]);
+        setTrashInfo(trash);
+        setScanState({ auditHistory: h, lastTrashBatchId: res.batchId });
+        bumpFinderRefresh();
+        toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+      } catch (err) {
+        toast.error("Couldn't move to Bin", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return;
+    }
+
+    if (isVirtualFinderPath(targetPath)) return;
+    try {
+      if (e.altKey) {
+        await harborApi.finderCopyItems(paths, targetPath);
+        toast.success(`Copied ${paths.length} item(s) to ${favId}`);
+      } else {
+        await harborApi.finderMoveItems(paths, targetPath);
+        toast.success(`Moved ${paths.length} item(s) to ${favId}`);
+      }
+      bumpFinderRefresh();
+    } catch (err) {
+      toast.error("Couldn't transfer items", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    }
+  };
 
   const favorites = useMemo(
     () => [
-      { id: "recents", label: "Recents", path: "harbor://recents", icon: RiTimeLine },
+      { id: "recents", label: "Recents", path: "pier://recents", icon: RiTimeLine },
       { id: "apps", label: "Applications", path: "/Applications", icon: RiApps2Line },
       { id: "desktop", label: "Desktop", path: homeDir === "~" ? "~/Desktop" : `${homeDir}/Desktop`, icon: RiComputerLine },
       { id: "documents", label: "Documents", path: homeDir === "~" ? "~/Documents" : `${homeDir}/Documents`, icon: RiFileTextLine },
       { id: "downloads", label: "Downloads", path: homeDir === "~" ? "~/Downloads" : `${homeDir}/Downloads`, icon: RiDownload2Line },
       { id: "home", label: homeDir === "~" ? "Home" : homeDir.split("/").pop() || "Home", path: homeDir, icon: RiHome5Line },
+      { id: "bin", label: "Bin", path: "pier://trash", icon: RiDeleteBinLine },
     ],
     [homeDir],
   );
 
-  const harborTools: Array<{
+  const pierTools: Array<{
     id: Exclude<WorkspaceId, "finder">;
     label: string;
     icon: typeof RiPieChart2Line;
@@ -375,17 +518,25 @@ export default function App() {
     { id: "disk-map", label: "Disk Map", icon: RiPieChart2Line },
     { id: "smart-clean", label: "Smart Clean", icon: RiSparklingLine },
     { id: "duplicates", label: "Duplicates", icon: RiFileCopyLine },
+    { id: "apps", label: "App Manager", icon: RiApps2Line },
+  ];
+
+  const themeOptions: Array<{ id: ThemeMode; label: string; icon: typeof RiSunLine }> = [
+    { id: "light", label: "Light theme", icon: RiSunLine },
+    { id: "system", label: "System theme", icon: RiComputerLine },
+    { id: "dark", label: "Dark theme", icon: RiMoonLine },
   ];
 
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background-primary-default">
       {/* 1-to-1 macOS Finder Left Sidebar */}
-      <aside className="flex w-[224px] shrink-0 flex-col border-e border-separator-border bg-background-secondary-default select-none">
+      <aside className="flex w-[228px] shrink-0 flex-col border-e border-separator-border bg-background-secondary-default select-none">
         {/* Native macOS Overlay traffic-lights drag clearance */}
         <div
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center justify-end px-3"
+          className="flex h-11 shrink-0 items-center justify-between px-3"
         >
+          <span className="ps-14 text-caption-1-semibold text-text-secondary">Pier</span>
           <motion.button
             type="button"
             whileTap={{ scale: 0.96 }}
@@ -413,37 +564,68 @@ export default function App() {
             >
               {favorites.map((fav) => {
                 const Icon = fav.icon;
-                const active = workspace === "finder" && finderPath === fav.path;
+                const active =
+                  workspace === "finder" &&
+                  (finderPath === fav.path ||
+                    (fav.id === "recents" && finderPath === "harbor://recents") ||
+                    (fav.id === "bin" && isTrashFinderPath(finderPath)));
+                const isDropAllowed =
+                  fav.id === "bin" || !isVirtualFinderPath(fav.path);
+                const isDropping = dropTargetId === fav.id;
+                const binBadge =
+                  fav.id === "bin" && trashInfo && trashInfo.itemCount > 0
+                    ? formatBytes(trashInfo.totalBytes)
+                    : null;
+
                 return (
                   <button
                     key={fav.id}
                     type="button"
                     onClick={() => navigateFinder(fav.path)}
+                    onDragOver={(e) => {
+                      if (!isDropAllowed) return;
+                      if (e.dataTransfer.types.includes("application/x-pier-paths")) {
+                        e.preventDefault();
+                        setDropTargetId(fav.id);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetId === fav.id) setDropTargetId(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!isDropAllowed) return;
+                      void handleDropOnFavorite(fav.label, fav.path, e);
+                    }}
                     className={cx(
-                      "relative flex h-7 w-full cursor-pointer items-center gap-2 rounded-lg px-2 text-body-2-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                      "relative flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2 text-body-2-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                       active
                         ? "text-text-primary"
                         : "text-text-primary hover:bg-background-secondary-hover/70",
+                      isDropping && "ring-2 ring-accent-500 bg-accent-50/40",
                     )}
                   >
                     {active && <SidebarActivePill />}
-                    <Icon
-                      className="relative z-10 size-4 shrink-0 text-accent-500"
-                      aria-hidden
-                    />
-                    <span className="relative z-10 truncate">{fav.label}</span>
+                    <span className="relative z-10 flex min-w-0 items-center gap-2">
+                      <Icon className="size-4 shrink-0 text-accent-500" aria-hidden />
+                      <span className="truncate">{fav.label}</span>
+                    </span>
+                    {binBadge && (
+                      <span className="relative z-10 font-mono text-[10px] text-text-tertiary tabular-nums">
+                        {binBadge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </SidebarSection>
 
-            {/* Harbor Pro Tools */}
+            {/* Pier Tools */}
             <SidebarSection
-              label="Harbor Tools"
-              open={secHarbor}
-              onToggle={() => setSecHarbor((v) => !v)}
+              label="Pier Tools"
+              open={secTools}
+              onToggle={() => setSecTools((v) => !v)}
             >
-              {harborTools.map((tool) => {
+              {pierTools.map((tool) => {
                 const Icon = tool.icon;
                 const active = workspace === tool.id;
                 const safeCount =
@@ -582,8 +764,10 @@ export default function App() {
               onToggle={() => setSecTags((v) => !v)}
             >
               {FINDER_TAG_COLORS.map((tag) => {
-                const tagPath = `harbor://tag/${tag.index}`;
-                const active = workspace === "finder" && finderPath === tagPath;
+                const tagPath = `pier://tag/${tag.index}`;
+                const active =
+                  workspace === "finder" &&
+                  (finderPath === tagPath || finderPath === `harbor://tag/${tag.index}`);
                 return (
                   <button
                     key={tag.index}
@@ -653,6 +837,35 @@ export default function App() {
             </motion.div>
           )}
         </AnimatePresence>
+
+        {/* Compact Theme Switcher Footer */}
+        <div className="flex shrink-0 items-center justify-between border-t border-separator-border px-3 py-2">
+          <span className="text-caption-1-regular text-text-tertiary">Appearance</span>
+          <div className="flex items-center gap-0.5 rounded-lg bg-theme-toggle-sidebar-background p-0.5">
+            {themeOptions.map((opt) => {
+              const Icon = opt.icon;
+              const selected = themeMode === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  title={opt.label}
+                  aria-label={opt.label}
+                  aria-pressed={selected}
+                  onClick={() => setThemeMode(opt.id)}
+                  className={cx(
+                    "flex size-6 cursor-pointer items-center justify-center rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                    selected
+                      ? "bg-theme-toggle-sidebar-selected-background text-text-primary shadow-2xs"
+                      : "text-foreground-icon-tertiary hover:text-text-primary",
+                  )}
+                >
+                  <Icon className="size-3.5" aria-hidden />
+                </button>
+              );
+            })}
+          </div>
+        </div>
       </aside>
 
       {/* Main Content Surface with smooth workspace transitions */}
@@ -683,7 +896,7 @@ export default function App() {
               transition={PANEL_TRANSITION}
               className="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
-              {/* Unified macOS Toolbar for Harbor Tools Workspaces */}
+              {/* Unified macOS Toolbar for Pier Tools Workspaces */}
               <header
                 data-tauri-drag-region
                 className="flex h-13 shrink-0 items-center justify-between gap-3 border-b border-separator-border bg-background-primary-default px-5"
@@ -732,6 +945,9 @@ export default function App() {
               </header>
 
               <div className="min-h-0 flex-1 overflow-hidden">
+                {workspace === "apps" && (
+                  <AppsWorkspace refreshNonce={appsRefreshNonce} />
+                )}
                 {workspace === "disk-map" && (
                   <DiskMapWorkspace
                     onStartScan={(t) => void handleStartScan(t)}
@@ -742,6 +958,7 @@ export default function App() {
                   <SmartCleanWorkspace
                     onRefreshAfterCleanup={() => {
                       bumpFinderRefresh();
+                      void refreshTrashInfo();
                       if (activeScanId) void hydrateFromScan(activeScanId);
                     }}
                   />
@@ -763,6 +980,7 @@ export default function App() {
       <PermanentDeleteModal
         onExecuted={() => {
           bumpFinderRefresh();
+          void refreshTrashInfo();
           if (activeScanId) void hydrateFromScan(activeScanId);
         }}
       />
@@ -770,7 +988,9 @@ export default function App() {
         onRefreshVolumes={() => void refreshVolumes()}
         onCompleted={(auditBatchId) => {
           bumpFinderRefresh();
+          setAppsRefreshNonce((n) => n + 1);
           void refreshVolumes();
+          void refreshTrashInfo();
           if (auditBatchId) {
             void harborApi.getAuditHistory().then((h) => {
               setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
@@ -782,6 +1002,8 @@ export default function App() {
       <AppUninstallModal
         onCompleted={(batchId) => {
           bumpFinderRefresh();
+          setAppsRefreshNonce((n) => n + 1);
+          void refreshTrashInfo();
           void harborApi.getAuditHistory().then((h) => {
             setScanState({
               auditHistory: h,

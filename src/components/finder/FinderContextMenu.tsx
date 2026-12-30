@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import {
+  RiArchiveLine,
   RiDeleteBinLine,
   RiDiscLine,
   RiDownload2Line,
@@ -8,9 +9,11 @@ import {
   RiFileCopy2Line,
   RiFileCopyLine,
   RiFolderOpenLine,
+  RiFolderZipLine,
   RiInformationLine,
   RiPieChart2Line,
   RiPriceTag3Line,
+  RiRestartLine,
   RiShareBoxLine,
   RiTerminalBoxLine,
 } from "@remixicon/react";
@@ -25,6 +28,7 @@ import { useHarborStore } from "@/store/useHarborStore";
 import {
   FINDER_TAG_COLORS,
   isAppBundleEntry,
+  isArchiveName,
   isDiskImageExt,
   isInstalledAppPath,
   isPkgExt,
@@ -38,13 +42,17 @@ export interface FinderItemActions {
   onGetInfo: (entry: FinderEntry) => void;
   onRename: (entry: FinderEntry) => void;
   onBatchRename: (entry: FinderEntry) => void;
+  onCopy: (entry: FinderEntry) => void;
   onDuplicate: (entry: FinderEntry) => void;
+  onCompress: (entry: FinderEntry) => void;
+  onExtract: (entry: FinderEntry) => void;
   onCopyPath: (entry: FinderEntry) => void;
   onToggleTag: (entry: FinderEntry, tagLabel: string, colorIndex: number) => void;
   onScanFolder: (entry: FinderEntry) => void;
   onOpenTerminal: (entry: FinderEntry) => void;
   onRevealInFinder: (entry: FinderEntry) => void;
   onMoveToTrash: (entry: FinderEntry) => void;
+  onPutBack?: (entry: FinderEntry) => void;
   onMountImage: (entry: FinderEntry) => void;
   onInstallApp: (entry: FinderEntry) => void;
   onOpenPkgInstaller: (entry: FinderEntry) => void;
@@ -54,19 +62,23 @@ export interface FinderItemActions {
 export function FinderContextMenu({
   entry,
   actions,
+  inTrash = false,
   children,
 }: {
   entry: FinderEntry;
   actions: FinderItemActions;
+  inTrash?: boolean;
   children: ReactNode;
 }) {
   const homeDir = useHarborStore((s) => s.homeDir);
   const isProtected = entry.riskTier === "protected";
   const isDiskImage = !entry.isDir && isDiskImageExt(entry.extension);
   const isPkg = !entry.isDir && isPkgExt(entry.extension);
+  const isArchive = !entry.isDir && isArchiveName(entry.name);
   const isApp = isAppBundleEntry(entry);
   const isUserInstalledApp = isApp && isInstalledAppPath(entry.path, homeDir);
   const isInstallableApp = isApp && !isUserInstalledApp && !entry.path.toLowerCase().startsWith("/system/");
+  const showPutBack = (inTrash || entry.path.includes("/.Trash/")) && !!actions.onPutBack;
 
   return (
     <ContextMenuTrigger>
@@ -84,11 +96,15 @@ export function FinderContextMenu({
           else if (k === "uninstall-app") actions.onUninstallApp(entry);
           else if (k === "rename") actions.onRename(entry);
           else if (k === "batch-rename") actions.onBatchRename(entry);
+          else if (k === "copy") actions.onCopy(entry);
           else if (k === "duplicate") actions.onDuplicate(entry);
+          else if (k === "compress") actions.onCompress(entry);
+          else if (k === "extract") actions.onExtract(entry);
           else if (k === "copy-path") actions.onCopyPath(entry);
           else if (k === "scan-folder") actions.onScanFolder(entry);
           else if (k === "terminal") actions.onOpenTerminal(entry);
           else if (k === "reveal") actions.onRevealInFinder(entry);
+          else if (k === "put-back" && actions.onPutBack) actions.onPutBack(entry);
           else if (k === "trash") actions.onMoveToTrash(entry);
           else if (k.startsWith("tag:")) {
             const colorIdx = Number(k.slice(4));
@@ -106,6 +122,15 @@ export function FinderContextMenu({
         <ContextMenuItem id="get-info" icon={RiInformationLine} shortcut="⌘I">
           Get Info
         </ContextMenuItem>
+
+        {showPutBack && (
+          <>
+            <ContextMenuSeparator />
+            <ContextMenuItem id="put-back" icon={RiRestartLine}>
+              Put Back
+            </ContextMenuItem>
+          </>
+        )}
 
         {(isDiskImage || isPkg || isInstallableApp || isUserInstalledApp) && (
           <>
@@ -146,9 +171,20 @@ export function FinderContextMenu({
         <ContextMenuItem id="batch-rename" icon={RiEditLine} isDisabled={isProtected}>
           Batch Rename…
         </ContextMenuItem>
+        <ContextMenuItem id="copy" icon={RiFileCopyLine} shortcut="⌘C">
+          Copy
+        </ContextMenuItem>
         <ContextMenuItem id="duplicate" icon={RiFileCopy2Line} shortcut="⌘D" isDisabled={isProtected}>
           Duplicate
         </ContextMenuItem>
+        <ContextMenuItem id="compress" icon={RiArchiveLine} isDisabled={isProtected}>
+          Compress
+        </ContextMenuItem>
+        {isArchive && (
+          <ContextMenuItem id="extract" icon={RiFolderZipLine}>
+            Extract Here
+          </ContextMenuItem>
+        )}
         <ContextMenuItem id="copy-path" icon={RiFileCopyLine} shortcut="⌥⌘C">
           Copy Path
         </ContextMenuItem>
@@ -193,7 +229,7 @@ export function FinderContextMenu({
           variant="danger"
           isDisabled={isProtected}
         >
-          {isProtected ? "Protected by Harbor" : "Move to Bin"}
+          {isProtected ? "Protected by Pier" : "Move to Bin"}
         </ContextMenuItem>
       </ContextMenu>
     </ContextMenuTrigger>

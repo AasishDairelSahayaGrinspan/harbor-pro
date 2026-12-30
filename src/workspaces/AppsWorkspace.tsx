@@ -1,0 +1,309 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { motion } from "motion/react";
+import {
+  RiApps2Line,
+  RiDeleteBinLine,
+  RiExternalLinkLine,
+  RiFolderOpenLine,
+  RiHardDrive2Line,
+  RiRefreshLine,
+  RiSparklingLine,
+} from "@remixicon/react";
+import { Button } from "@/components/base/buttons/button";
+import { Chip } from "@/components/base/badges/chip";
+import { SearchField } from "@/components/base/search-field/search-field";
+import { Select, SelectItem } from "@/components/base/select/select";
+import { Spinner } from "@/components/base/spinner/spinner";
+import { toast } from "@/components/base/toast/toast";
+import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
+import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
+import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
+import { useHarborStore } from "@/store/useHarborStore";
+import { harborApi, isTauriRuntime } from "@/lib/tauri";
+import { formatBytes, formatRelativeDate } from "@/lib/format";
+import { MAC_EASE } from "@/lib/motion";
+import type { InstalledAppInfo } from "@shared/types";
+
+type AppSort = "total" | "app" | "leftovers" | "name" | "modified";
+
+function AppIconThumb({ path }: { path: string }) {
+  const thumb = useFileThumbnail(path, 64, true);
+  if (thumb) {
+    return (
+      <img
+        src={thumb}
+        alt=""
+        className="size-10 shrink-0 rounded-xl object-contain"
+        draggable={false}
+      />
+    );
+  }
+  return (
+    <div className="flex size-10 shrink-0 items-center justify-center rounded-xl border border-separator-border bg-background-secondary-default text-accent-500">
+      <RiApps2Line className="size-5" aria-hidden />
+    </div>
+  );
+}
+
+export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
+  const openAppUninstall = useHarborStore((s) => s.openAppUninstall);
+
+  const [apps, setApps] = useState<InstalledAppInfo[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [query, setQuery] = useState("");
+  const [sortBy, setSortBy] = useState<AppSort>("total");
+  const fade = useScrollFade();
+
+  const loadApps = useCallback(async () => {
+    if (!isTauriRuntime()) {
+      setApps([]);
+      return;
+    }
+    setLoading(true);
+    try {
+      const list = await harborApi.listInstalledApps();
+      setApps(list);
+    } catch (err) {
+      toast.error("Couldn't list installed apps", {
+        description: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadApps();
+  }, [loadApps, refreshNonce]);
+
+  const totals = useMemo(() => {
+    let appBytes = 0;
+    let leftoverBytes = 0;
+    for (const a of apps) {
+      appBytes += a.appSizeBytes;
+      leftoverBytes += a.leftoversBytes;
+    }
+    return { appBytes, leftoverBytes, totalBytes: appBytes + leftoverBytes };
+  }, [apps]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const list = apps.filter(
+      (a) =>
+        !q ||
+        a.name.toLowerCase().includes(q) ||
+        (a.bundleId ?? "").toLowerCase().includes(q),
+    );
+    const sorted = [...list];
+    sorted.sort((a, b) => {
+      if (sortBy === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
+      if (sortBy === "app") return b.appSizeBytes - a.appSizeBytes;
+      if (sortBy === "leftovers") return b.leftoversBytes - a.leftoversBytes;
+      if (sortBy === "modified") return b.modifiedMs - a.modifiedMs;
+      return b.totalSizeBytes - a.totalSizeBytes;
+    });
+    return sorted;
+  }, [apps, query, sortBy]);
+
+  const stats: Stat[] = [
+    {
+      icon: RiApps2Line,
+      label: "Installed apps",
+      value: String(apps.length),
+      delta: `${apps.filter((a) => !a.isSystemApp && !a.isSelf).length} removable`,
+      deltaColor: "neutral",
+      tone: "blue",
+      caption: "/Applications & ~/Applications",
+    },
+    {
+      icon: RiHardDrive2Line,
+      label: "App bundles",
+      value: formatBytes(totals.appBytes),
+      delta: formatBytes(totals.totalBytes),
+      deltaColor: "neutral",
+      tone: "sky",
+      caption: "Combined footprint",
+    },
+    {
+      icon: RiSparklingLine,
+      label: "Library data",
+      value: formatBytes(totals.leftoverBytes),
+      delta: "Caches & prefs",
+      deltaColor: totals.leftoverBytes > 0 ? "lime" : "neutral",
+      tone: "emerald",
+      caption: "Matched in ~/Library",
+    },
+  ];
+
+  return (
+    <div className="flex h-full flex-col overflow-hidden">
+      {/* Sticky header outside scroll region */}
+      <div className="shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-title-3-semibold text-text-primary">App Manager</h2>
+            <p className="text-body-2-regular text-text-secondary">
+              Inspect every app alongside its ~/Library caches and preferences, or uninstall cleanly to Bin.
+            </p>
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="w-52">
+              <SearchField
+                aria-label="Filter installed apps"
+                size="small"
+                value={query}
+                onChange={setQuery}
+                placeholder="Search apps…"
+              />
+            </div>
+            <Select
+              aria-label="Sort apps"
+              size="sm"
+              className="w-40"
+              selectedKey={sortBy}
+              onSelectionChange={(k) => {
+                if (k != null) setSortBy(String(k) as AppSort);
+              }}
+            >
+              <SelectItem id="total">Total Size</SelectItem>
+              <SelectItem id="app">App Size</SelectItem>
+              <SelectItem id="leftovers">Leftovers Size</SelectItem>
+              <SelectItem id="name">Name</SelectItem>
+              <SelectItem id="modified">Date Modified</SelectItem>
+            </Select>
+            <Button
+              variant="secondary"
+              size="small"
+              leadingIcon={RiRefreshLine}
+              disabled={loading}
+              onClick={() => void loadApps()}
+            >
+              Refresh
+            </Button>
+          </div>
+        </div>
+      </div>
+
+      {/* Scrollable body with BoardUI ScrollFade */}
+      <div className="relative min-h-0 flex-1">
+        <div
+          onScroll={fade.onScroll}
+          className="h-full space-y-5 overflow-y-auto overscroll-contain p-6"
+        >
+          <StatCards stats={stats} variant="plain" />
+
+          {loading && apps.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-separator-border py-14 text-center">
+              <Spinner size="md" />
+              <p className="text-body-2-regular text-text-secondary">
+                Measuring installed applications and Library data…
+              </p>
+            </div>
+          ) : filtered.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
+              <RiApps2Line className="size-7 text-foreground-icon-tertiary" aria-hidden />
+              <div className="mt-2.5 text-body-semibold text-text-primary">
+                {apps.length === 0 ? "No apps detected" : "No matching apps"}
+              </div>
+              <p className="mt-1 text-body-2-regular text-text-secondary">
+                {isTauriRuntime()
+                  ? "Try clearing your search or refreshing."
+                  : "Open the Pier desktop app to manage installed macOS applications."}
+              </p>
+            </div>
+          ) : (
+            <div className="divide-y divide-separator-border overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default shadow-card">
+              {filtered.map((app, idx) => (
+                <motion.div
+                  key={app.path}
+                  initial={idx < 20 ? { opacity: 0, y: 6 } : false}
+                  animate={{ opacity: 1, y: 0 }}
+                  transition={{ duration: 0.16, delay: Math.min(idx * 0.015, 0.18), ease: MAC_EASE }}
+                  className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-background-primary-hover/60"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <AppIconThumb path={app.path} />
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="truncate text-body-semibold text-text-primary">
+                          {app.name}
+                        </span>
+                        {app.version && (
+                          <Chip variant="caption" color="neutral">
+                            v{app.version}
+                          </Chip>
+                        )}
+                        {app.isSystemApp && (
+                          <Chip variant="caption" color="blue">
+                            System
+                          </Chip>
+                        )}
+                        {app.isSelf && (
+                          <Chip variant="caption" color="lime">
+                            This App
+                          </Chip>
+                        )}
+                        {app.leftoversBytes > 0 && (
+                          <Chip variant="caption" color="orange">
+                            +{formatBytes(app.leftoversBytes)} data ({app.leftoversCount})
+                          </Chip>
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-2 text-caption-1-regular text-text-tertiary">
+                        <span dir="ltr" className="truncate font-mono">
+                          {app.bundleId ?? app.path}
+                        </span>
+                        <span>{formatRelativeDate(app.modifiedMs)}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="flex shrink-0 items-center gap-3">
+                    <div className="text-end">
+                      <div className="font-mono text-body-2-semibold text-text-primary tabular-nums">
+                        {formatBytes(app.totalSizeBytes)}
+                      </div>
+                      <div className="font-mono text-caption-1-regular text-text-tertiary tabular-nums">
+                        App {formatBytes(app.appSizeBytes)}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        iconOnly
+                        leadingIcon={RiExternalLinkLine}
+                        aria-label={`Open ${app.name}`}
+                        title="Open app"
+                        onClick={() => void harborApi.openWithDefault(app.path)}
+                      />
+                      <Button
+                        size="xs"
+                        variant="ghost"
+                        iconOnly
+                        leadingIcon={RiFolderOpenLine}
+                        aria-label={`Reveal ${app.name}`}
+                        title="Reveal in macOS Finder"
+                        onClick={() => void harborApi.revealInFinder(app.path)}
+                      />
+                      <Button
+                        size="xs"
+                        variant="danger"
+                        leadingIcon={RiDeleteBinLine}
+                        disabled={app.isSystemApp || app.isSelf}
+                        onClick={() => openAppUninstall(app.path)}
+                      >
+                        Uninstall…
+                      </Button>
+                    </div>
+                  </div>
+                </motion.div>
+              ))}
+            </div>
+          )}
+        </div>
+        <ScrollFade progress={fade.progress} surfaceClassName="from-background-primary-default" />
+      </div>
+    </div>
+  );
+}

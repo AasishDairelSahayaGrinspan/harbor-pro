@@ -1,4 +1,5 @@
 use crate::cleaner::classify_node_risk_fast;
+use crate::db::Database;
 use crate::models::{
     BreadcrumbItem, CategoryBreakdown, FileNodeSummary, PagedChildren, RiskTier,
     ScanCompleteEvent, ScanOptions, ScanPhase, ScanProgressEvent, SortField, TreemapBucket,
@@ -518,6 +519,7 @@ pub fn scan_directory_sync(
 
 pub fn start_scan_job(
     app: AppHandle,
+    db: Arc<Database>,
     scans: Arc<DashMap<String, Arc<ScanIndex>>>,
     controls: Arc<DashMap<String, Arc<ScanControl>>>,
     target_path: String,
@@ -614,8 +616,23 @@ pub fn start_scan_job(
                     cancelled,
                     error: None,
                 };
-                scans.insert(jid_work, Arc::new(index));
+                let idx_arc = Arc::new(index);
+                scans.insert(jid_work, idx_arc.clone());
                 let _ = app.emit("scan:complete", complete);
+
+                if !cancelled {
+                    let db_bg = db;
+                    std::thread::spawn(move || {
+                        let entries: Vec<(String, u64, u64)> = idx_arc
+                            .nodes
+                            .iter()
+                            .filter(|n| n.is_dir)
+                            .take(50_000)
+                            .map(|n| (n.path.clone(), n.logical_size, n.allocated_size))
+                            .collect();
+                        let _ = db_bg.save_folder_sizes(&entries);
+                    });
+                }
             }
             Err(err) => {
                 let _ = app.emit(

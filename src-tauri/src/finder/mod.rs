@@ -1,12 +1,14 @@
 use crate::cleaner::{classify_node_risk, is_protected_path};
+use crate::db::Database;
 use crate::macos::{get_finder_tags, get_where_froms, is_macos_alias};
 use crate::models::{
     FilePreviewPayload, FinderEntry, FinderListRequest, FinderListResponse, ParsedFilterChip,
-    RenamePreview, RenamePreviewItem, RenameResult, RenameRule, SortField,
+    PathSizeResult, RenamePreview, RenamePreviewItem, RenameResult, RenameRule, SortField,
 };
-use crate::scanner::{expand_tilde, ScanIndex};
+use crate::scanner::{expand_tilde, should_skip_pseudo_fs, ScanIndex};
 use anyhow::{anyhow, Result};
 use chrono::Utc;
+use jwalk::WalkDir;
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -256,6 +258,7 @@ fn build_finder_entry(
     path: &Path,
     name: String,
     scan_index: Option<&ScanIndex>,
+    db_sizes: Option<&HashMap<String, (u64, u64)>>,
     query_filter: &QueryFilter,
     tag_color: Option<u8>,
     now_ms: i64,
@@ -280,6 +283,20 @@ fn build_finder_entry(
             size = n.logical_size;
             allocated = n.allocated_size;
             size_is_estimated = false;
+        }
+    }
+    if size_is_estimated {
+        if let Some(map) = db_sizes {
+            let norm = if p_str.len() > 1 {
+                p_str.trim_end_matches('/')
+            } else {
+                p_str.as_str()
+            };
+            if let Some(&(log_sz, alloc_sz)) = map.get(norm) {
+                size = log_sz;
+                allocated = alloc_sz;
+                size_is_estimated = false;
+            }
         }
     }
 
@@ -369,16 +386,65 @@ fn build_finder_entry(
 pub fn list_directory(
     req: FinderListRequest,
     scan_index: Option<&ScanIndex>,
+    db: Option<&Database>,
 ) -> Result<FinderListResponse> {
     let query_filter = req
         .query
         .as_deref()
         .map(parse_natural_query)
         .unwrap_or_default();
+    let has_query = req.query.as_deref().map(|q| !q.trim().is_empty()).unwrap_or(false);
     let now_ms = Utc::now().timestamp_millis();
 
+    // Virtual Bin view (pier://trash or legacy harbor://trash)
+    if req.path == "pier://trash" || req.path == "harbor://trash" {
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+        let trash_dir = home.join(".Trash");
+        let mut entries = Vec::new();
+        if let Ok(read) = std::fs::read_dir(&trash_dir) {
+            for item in read.flatten() {
+                let path = item.path();
+                let name = item.file_name().to_string_lossy().to_string();
+                if name == ".DS_Store" {
+                    continue;
+                }
+                if let Some(entry) = build_finder_entry(
+                    &path,
+                    name,
+                    scan_index,
+                    None,
+                    &query_filter,
+                    req.tag_color,
+                    now_ms,
+                    true,
+                ) {
+                    entries.push(entry);
+                }
+            }
+        }
+        let sort_by = req.sort_by.unwrap_or(SortField::Modified);
+        let sort_asc = req.sort_asc.unwrap_or(false);
+        sort_entries(&mut entries, sort_by, sort_asc);
+        let total_entries = entries.len();
+        let offset = req.offset.unwrap_or(0);
+        let limit = req.limit.unwrap_or(500).clamp(1, 5000);
+        let paged = entries.into_iter().skip(offset).take(limit).collect();
+        return Ok(FinderListResponse {
+            path: "pier://trash".into(),
+            parent_path: None,
+            entries: paged,
+            total_entries,
+            parsed_chips: query_filter.chips,
+            folder_known_total_size: None,
+        });
+    }
+
     // Virtual Tag smart folder (matches macOS Finder sidebar Tags)
-    if let Some(color_str) = req.path.strip_prefix("harbor://tag/") {
+    let tag_color_str = req
+        .path
+        .strip_prefix("pier://tag/")
+        .or_else(|| req.path.strip_prefix("harbor://tag/"));
+    if let Some(color_str) = tag_color_str {
         let target_color = color_str.parse::<u8>().ok().or(req.tag_color);
         let mut candidate_paths: Vec<PathBuf> = Vec::new();
         let mut seen = HashSet::new();
@@ -428,6 +494,7 @@ pub fn list_directory(
                 &path,
                 name,
                 scan_index,
+                None,
                 &query_filter,
                 target_color,
                 now_ms,
@@ -454,7 +521,7 @@ pub fn list_directory(
     }
 
     // Virtual Recents view (matches macOS Finder Recents sidebar item)
-    if req.path == "harbor://recents" {
+    if req.path == "pier://recents" || req.path == "harbor://recents" {
         let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
         let roots = [
             home.join("Desktop"),
@@ -482,6 +549,7 @@ pub fn list_directory(
                     &path,
                     name,
                     scan_index,
+                    None,
                     &query_filter,
                     req.tag_color,
                     now_ms,
@@ -499,7 +567,7 @@ pub fn list_directory(
         let limit = req.limit.unwrap_or(200).clamp(1, 5000);
         let paged = entries.into_iter().skip(offset).take(limit).collect();
         return Ok(FinderListResponse {
-            path: "harbor://recents".into(),
+            path: "pier://recents".into(),
             parent_path: None,
             entries: paged,
             total_entries,
@@ -526,17 +594,105 @@ pub fn list_directory(
     let dir_str = dir.to_string_lossy().to_string();
     let parent_path = dir.parent().map(|p| p.to_string_lossy().to_string());
 
-    let mut entries = Vec::new();
-    let read = std::fs::read_dir(&dir)
-        .map_err(|e| anyhow!("Cannot read {}: {}", normalized, e))?;
+    let mut raw_items: Vec<(PathBuf, String)> = Vec::new();
+    let mut dir_paths_for_db: Vec<String> = Vec::new();
 
-    for item in read.flatten() {
-        let path = item.path();
-        let name = item.file_name().to_string_lossy().to_string();
+    if req.recursive == Some(true) && has_query {
+        let mut matched_from_scan = false;
+        if let Some(idx) = scan_index {
+            if let Some(&root_id) = idx.path_to_id.get(&dir_str) {
+                matched_from_scan = true;
+                let mut stack = vec![root_id];
+                while let Some(nid) = stack.pop() {
+                    if raw_items.len() >= 500 {
+                        break;
+                    }
+                    let node = &idx.nodes[nid];
+                    if nid != root_id {
+                        let np = PathBuf::from(&node.path);
+                        if node.is_dir {
+                            dir_paths_for_db.push(node.path.clone());
+                        }
+                        if build_finder_entry(
+                            &np,
+                            node.name.clone(),
+                            scan_index,
+                            None,
+                            &query_filter,
+                            req.tag_color,
+                            now_ms,
+                            req.include_hidden,
+                        )
+                        .is_some()
+                        {
+                            raw_items.push((np, node.name.clone()));
+                        }
+                    }
+                    for &cid in &node.children {
+                        stack.push(cid);
+                    }
+                }
+            }
+        }
+        if !matched_from_scan {
+            let scanning_root = dir == Path::new("/");
+            let walker = WalkDir::new(&dir)
+                .max_depth(5)
+                .skip_hidden(!req.include_hidden)
+                .follow_links(false)
+                .sort(false);
+            let mut visited = 0usize;
+            for entry in walker.into_iter().flatten() {
+                if visited >= 5000 || raw_items.len() >= 500 {
+                    break;
+                }
+                let p = entry.path();
+                if p == dir || should_skip_pseudo_fs(&p, scanning_root) {
+                    continue;
+                }
+                visited += 1;
+                let name = entry.file_name().to_string_lossy().to_string();
+                if build_finder_entry(
+                    &p,
+                    name.clone(),
+                    scan_index,
+                    None,
+                    &query_filter,
+                    req.tag_color,
+                    now_ms,
+                    req.include_hidden,
+                )
+                .is_some()
+                {
+                    if entry.file_type().is_dir() {
+                        dir_paths_for_db.push(p.to_string_lossy().to_string());
+                    }
+                    raw_items.push((p, name));
+                }
+            }
+        }
+    } else {
+        let read = std::fs::read_dir(&dir)
+            .map_err(|e| anyhow!("Cannot read {}: {}", normalized, e))?;
+        for item in read.flatten() {
+            let path = item.path();
+            let name = item.file_name().to_string_lossy().to_string();
+            if item.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                dir_paths_for_db.push(path.to_string_lossy().to_string());
+            }
+            raw_items.push((path, name));
+        }
+    }
+
+    let db_sizes = db.map(|d| d.get_folder_sizes_batch(&dir_paths_for_db));
+
+    let mut entries = Vec::new();
+    for (path, name) in raw_items {
         if let Some(entry) = build_finder_entry(
             &path,
             name,
             scan_index,
+            db_sizes.as_ref(),
             &query_filter,
             req.tag_color,
             now_ms,
@@ -554,12 +710,14 @@ pub fn list_directory(
     let offset = req.offset.unwrap_or(0);
     let limit = req.limit.unwrap_or(2000).clamp(1, 5000);
     let paged = entries.into_iter().skip(offset).take(limit).collect();
-    let folder_known_total_size = scan_index.and_then(|idx| {
-        idx.path_to_id
-            .get(&dir_str)
-            .copied()
-            .map(|nid| idx.nodes[nid].allocated_size.max(idx.nodes[nid].logical_size))
-    });
+    let folder_known_total_size = scan_index
+        .and_then(|idx| {
+            idx.path_to_id
+                .get(&dir_str)
+                .copied()
+                .map(|nid| idx.nodes[nid].allocated_size.max(idx.nodes[nid].logical_size))
+        })
+        .or_else(|| db.and_then(|d| d.get_folder_size(&dir_str)).map(|(l, a)| a.max(l)));
 
     Ok(FinderListResponse {
         path: dir_str,
@@ -969,34 +1127,10 @@ pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
     Ok(created)
 }
 
-fn encode_base64(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
 pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
     let p = Path::new(path);
     let meta = std::fs::symlink_metadata(p)?;
-    if meta.is_dir() || meta.file_type().is_symlink() {
+    if meta.file_type().is_symlink() {
         return Ok(FilePreviewPayload {
             path: path.to_string(),
             kind: "none".into(),
@@ -1012,6 +1146,29 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
 
+    if meta.is_dir() {
+        if ext == "app" {
+            if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(path, 512) {
+                return Ok(FilePreviewPayload {
+                    path: path.to_string(),
+                    kind: "image".into(),
+                    mime_type: Some("image/png".into()),
+                    data_url: Some(data_url),
+                    text_snippet: None,
+                    truncated: false,
+                });
+            }
+        }
+        return Ok(FilePreviewPayload {
+            path: path.to_string(),
+            kind: "none".into(),
+            mime_type: None,
+            data_url: None,
+            text_snippet: None,
+            truncated: false,
+        });
+    }
+
     let img_mime = match ext.as_str() {
         "png" => Some("image/png"),
         "jpg" | "jpeg" => Some("image/jpeg"),
@@ -1024,12 +1181,28 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         const MAX_IMG: u64 = 6 * 1024 * 1024;
         if meta.st_size() <= MAX_IMG {
             let bytes = std::fs::read(p)?;
-            let b64 = encode_base64(&bytes);
+            let b64 = crate::thumbs::encode_base64(&bytes);
             return Ok(FilePreviewPayload {
                 path: path.to_string(),
                 kind: "image".into(),
                 mime_type: Some(mime.into()),
                 data_url: Some(format!("data:{};base64,{}", mime, b64)),
+                text_snippet: None,
+                truncated: false,
+            });
+        }
+    }
+
+    if matches!(
+        ext.as_str(),
+        "heic" | "heif" | "tiff" | "tif" | "bmp" | "pdf" | "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi"
+    ) {
+        if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(path, 512) {
+            return Ok(FilePreviewPayload {
+                path: path.to_string(),
+                kind: "image".into(),
+                mime_type: Some("image/png".into()),
+                data_url: Some(data_url),
                 text_snippet: None,
                 truncated: false,
             });
@@ -1101,5 +1274,260 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         data_url: None,
         text_snippet: None,
         truncated: false,
+    })
+}
+
+fn non_colliding_path(parent: &Path, stem: &str, ext: &str) -> PathBuf {
+    let mut candidate = parent.join(format!("{}{}", stem, ext));
+    if !candidate.exists() && std::fs::symlink_metadata(&candidate).is_err() {
+        return candidate;
+    }
+    candidate = parent.join(format!("{} copy{}", stem, ext));
+    let mut n = 2u32;
+    while candidate.exists() || std::fs::symlink_metadata(&candidate).is_ok() {
+        candidate = parent.join(format!("{} copy {}{}", stem, n, ext));
+        n += 1;
+    }
+    candidate
+}
+
+pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
+    let dest_root = Path::new(target_dir);
+    if !dest_root.exists() || !dest_root.is_dir() {
+        return Err(anyhow!("Destination folder does not exist: {}", target_dir));
+    }
+    let dest_canon = std::fs::canonicalize(dest_root).unwrap_or_else(|_| dest_root.to_path_buf());
+    let mut created = Vec::new();
+
+    for raw in sources {
+        let src = Path::new(raw);
+        if let Some(reason) = is_protected_path(src) {
+            return Err(anyhow!("Protected path blocked: {}", reason));
+        }
+        let meta = std::fs::symlink_metadata(src)?;
+        let is_symlink = meta.file_type().is_symlink();
+        let is_dir = !is_symlink && meta.is_dir();
+
+        if is_dir {
+            if let Ok(src_canon) = std::fs::canonicalize(src) {
+                if dest_canon.starts_with(&src_canon) {
+                    return Err(anyhow!("Cannot copy a folder into itself: {}", raw));
+                }
+            }
+        }
+
+        let stem = if is_dir || is_symlink {
+            src.file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "item".into())
+        } else {
+            src.file_stem()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_else(|| "file".into())
+        };
+        let ext = if is_dir || is_symlink {
+            String::new()
+        } else {
+            src.extension()
+                .map(|e| format!(".{}", e.to_string_lossy()))
+                .unwrap_or_default()
+        };
+
+        let candidate = non_colliding_path(dest_root, &stem, &ext);
+        if is_symlink {
+            let link_target = std::fs::read_link(src)?;
+            std::os::unix::fs::symlink(link_target, &candidate)?;
+        } else if is_dir {
+            copy_dir_recursive(src, &candidate)?;
+        } else {
+            std::fs::copy(src, &candidate)?;
+        }
+        created.push(candidate.to_string_lossy().to_string());
+    }
+    Ok(created)
+}
+
+pub fn compress_items(sources: &[String]) -> Result<String> {
+    if sources.is_empty() {
+        return Err(anyhow!("Select at least one item to compress."));
+    }
+    let first = Path::new(&sources[0]);
+    let parent = first
+        .parent()
+        .ok_or_else(|| anyhow!("Invalid source path: {}", sources[0]))?;
+    for raw in sources {
+        let p = Path::new(raw);
+        if let Some(reason) = is_protected_path(p) {
+            return Err(anyhow!("Protected path blocked: {}", reason));
+        }
+        if !p.exists() && std::fs::symlink_metadata(p).is_err() {
+            return Err(anyhow!("Path does not exist: {}", raw));
+        }
+    }
+
+    if sources.len() == 1 {
+        let stem = first
+            .file_stem()
+            .or_else(|| first.file_name())
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Archive".into());
+        let zip_path = non_colliding_path(parent, &stem, ".zip");
+        let out = Command::new("ditto")
+            .args([
+                "-c",
+                "-k",
+                "--sequesterRsrc",
+                "--keepParent",
+                &sources[0],
+                &zip_path.to_string_lossy(),
+            ])
+            .output()
+            .map_err(|e| anyhow!("Failed to run ditto: {}", e))?;
+        if !out.status.success() {
+            return Err(anyhow!(
+                "Compression failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            ));
+        }
+        return Ok(zip_path.to_string_lossy().to_string());
+    }
+
+    let zip_path = non_colliding_path(parent, "Archive", ".zip");
+    let mut args = vec![
+        "-r".to_string(),
+        "-y".to_string(),
+        zip_path.to_string_lossy().to_string(),
+    ];
+    for raw in sources {
+        let name = Path::new(raw)
+            .file_name()
+            .ok_or_else(|| anyhow!("Invalid item name: {}", raw))?
+            .to_string_lossy()
+            .to_string();
+        args.push(name);
+    }
+    let out = Command::new("zip")
+        .current_dir(parent)
+        .args(&args)
+        .output()
+        .map_err(|e| anyhow!("Failed to run zip: {}", e))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "Compression failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(zip_path.to_string_lossy().to_string())
+}
+
+pub fn extract_archive(archive_path: &str) -> Result<String> {
+    let p = Path::new(archive_path);
+    if !p.exists() {
+        return Err(anyhow!("Archive does not exist: {}", archive_path));
+    }
+    let parent = p
+        .parent()
+        .ok_or_else(|| anyhow!("Invalid archive path: {}", archive_path))?;
+    let fname_l = p
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+
+    let stem = if fname_l.ends_with(".tar.gz")
+        || fname_l.ends_with(".tar.bz2")
+        || fname_l.ends_with(".tar.xz")
+    {
+        let raw_name = p.file_name().unwrap().to_string_lossy().to_string();
+        raw_name
+            .rsplit_once(".tar.")
+            .map(|(s, _)| s.to_string())
+            .unwrap_or(raw_name)
+    } else {
+        p.file_stem()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_else(|| "Extracted".into())
+    };
+
+    let dest_dir = non_colliding_path(parent, &stem, "");
+    std::fs::create_dir_all(&dest_dir)?;
+
+    let out = if fname_l.ends_with(".zip") {
+        Command::new("ditto")
+            .args(["-x", "-k", archive_path, &dest_dir.to_string_lossy()])
+            .output()
+            .map_err(|e| anyhow!("Failed to run ditto: {}", e))?
+    } else if fname_l.ends_with(".tar")
+        || fname_l.ends_with(".tar.gz")
+        || fname_l.ends_with(".tgz")
+        || fname_l.ends_with(".tar.bz2")
+        || fname_l.ends_with(".tar.xz")
+    {
+        Command::new("tar")
+            .args(["-xf", archive_path, "-C", &dest_dir.to_string_lossy()])
+            .output()
+            .map_err(|e| anyhow!("Failed to run tar: {}", e))?
+    } else {
+        let _ = std::fs::remove_dir_all(&dest_dir);
+        return Err(anyhow!("Unsupported archive format: {}", archive_path));
+    };
+
+    if !out.status.success() {
+        let _ = std::fs::remove_dir_all(&dest_dir);
+        return Err(anyhow!(
+            "Extraction failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ));
+    }
+    Ok(dest_dir.to_string_lossy().to_string())
+}
+
+pub fn get_path_size(path: &str) -> Result<PathSizeResult> {
+    let p = Path::new(path);
+    let meta = std::fs::symlink_metadata(p)?;
+    if meta.file_type().is_symlink() {
+        return Ok(PathSizeResult {
+            path: path.to_string(),
+            logical_bytes: meta.st_size(),
+            allocated_bytes: meta.st_blocks() * 512,
+            file_count: 1,
+        });
+    }
+    if !meta.is_dir() {
+        return Ok(PathSizeResult {
+            path: path.to_string(),
+            logical_bytes: meta.st_size(),
+            allocated_bytes: meta.st_blocks() * 512,
+            file_count: 1,
+        });
+    }
+
+    let scanning_root = p == Path::new("/");
+    let mut logical_bytes = 0u64;
+    let mut allocated_bytes = 0u64;
+    let mut file_count = 0u64;
+    let walker = WalkDir::new(p)
+        .skip_hidden(false)
+        .follow_links(false)
+        .sort(false);
+    for entry in walker.into_iter().flatten() {
+        let ep = entry.path();
+        if ep == p || should_skip_pseudo_fs(&ep, scanning_root) {
+            continue;
+        }
+        let Ok(m) = entry.metadata() else {
+            continue;
+        };
+        if !m.is_dir() && !entry.file_type().is_symlink() {
+            logical_bytes = logical_bytes.saturating_add(m.st_size());
+            allocated_bytes = allocated_bytes.saturating_add(m.st_blocks() * 512);
+            file_count += 1;
+        }
+    }
+
+    Ok(PathSizeResult {
+        path: path.to_string(),
+        logical_bytes,
+        allocated_bytes,
+        file_count,
     })
 }

@@ -32,7 +32,7 @@ import {
 } from "@/lib/format";
 import { FAST_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
-import type { FilePreviewPayload, FinderTag } from "@shared/types";
+import type { FilePreviewPayload, FinderTag, PathSizeResult } from "@shared/types";
 
 export function InspectorDrawer() {
   const entry = useHarborStore((s) => s.inspectorEntry);
@@ -41,6 +41,8 @@ export function InspectorDrawer() {
 
   const [tags, setTags] = useState<FinderTag[]>([]);
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
+  const [measuredSize, setMeasuredSize] = useState<PathSizeResult | null>(null);
+  const [measuring, setMeasuring] = useState(false);
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState(4);
   const [savingTag, setSavingTag] = useState(false);
@@ -49,6 +51,8 @@ export function InspectorDrawer() {
     if (!entry) {
       setTags([]);
       setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(false);
       return;
     }
     let cancelled = false;
@@ -61,6 +65,9 @@ export function InspectorDrawer() {
       .catch(() => {});
 
     if (!entry.isDir && !entry.isSymlink) {
+      setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(false);
       void harborApi
         .finderReadPreview(entry.path)
         .then((p) => {
@@ -69,8 +76,25 @@ export function InspectorDrawer() {
         .catch(() => {
           if (!cancelled) setPreview(null);
         });
+    } else if (entry.isDir && entry.sizeIsEstimated) {
+      setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(true);
+      void harborApi
+        .getPathSize(entry.path)
+        .then((res) => {
+          if (!cancelled) setMeasuredSize(res);
+        })
+        .catch(() => {
+          if (!cancelled) setMeasuredSize(null);
+        })
+        .finally(() => {
+          if (!cancelled) setMeasuring(false);
+        });
     } else {
       setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(false);
     }
     return () => {
       cancelled = true;
@@ -232,16 +256,34 @@ export function InspectorDrawer() {
                 <span className="text-text-secondary">Allocated (APFS)</span>
                 <span className="font-mono text-text-primary tabular-nums">
                   {entry.isDir && entry.sizeIsEstimated
-                    ? "Scan to measure"
+                    ? measuring
+                      ? "Measuring…"
+                      : measuredSize
+                        ? formatBytes(measuredSize.allocatedBytes)
+                        : "Unavailable"
                     : formatBytes(entry.allocatedSize)}
                 </span>
               </div>
               <div className="flex items-center justify-between px-3.5 py-2.5 text-body-2-regular">
                 <span className="text-text-secondary">Logical size</span>
                 <span className="font-mono text-text-primary tabular-nums">
-                  {entry.isDir && entry.sizeIsEstimated ? "--" : formatBytes(entry.size)}
+                  {entry.isDir && entry.sizeIsEstimated
+                    ? measuring
+                      ? "Measuring…"
+                      : measuredSize
+                        ? formatBytes(measuredSize.logicalBytes)
+                        : "--"
+                    : formatBytes(entry.size)}
                 </span>
               </div>
+              {entry.isDir && measuredSize && (
+                <div className="flex items-center justify-between px-3.5 py-2.5 text-body-2-regular">
+                  <span className="text-text-secondary">Items</span>
+                  <span className="font-mono text-text-primary tabular-nums">
+                    {measuredSize.fileCount.toLocaleString("en-US")} file(s)
+                  </span>
+                </div>
+              )}
               <div className="flex items-center justify-between px-3.5 py-2.5 text-body-2-regular">
                 <span className="text-text-secondary">Created</span>
                 <span className="text-text-primary">

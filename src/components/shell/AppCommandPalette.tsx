@@ -1,6 +1,7 @@
 import {
   RiApps2Line,
   RiComputerLine,
+  RiDeleteBinLine,
   RiDownload2Line,
   RiFileCopyLine,
   RiFileTextLine,
@@ -10,8 +11,10 @@ import {
   RiHome5Line,
   RiLayoutColumnLine,
   RiListCheck,
+  RiMoonLine,
   RiPieChart2Line,
   RiSparklingLine,
+  RiSunLine,
   RiTerminalBoxLine,
   RiTimeLine,
 } from "@remixicon/react";
@@ -31,6 +34,7 @@ export function AppCommandPalette({
   const isOpen = useHarborStore((s) => s.commandPaletteOpen);
   const setOpen = useHarborStore((s) => s.setCommandPaletteOpen);
   const setWorkspace = useHarborStore((s) => s.setWorkspace);
+  const setThemeMode = useHarborStore((s) => s.setThemeMode);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
   const setFinderViewMode = useHarborStore((s) => s.setFinderViewMode);
   const homeDir = useHarborStore((s) => s.homeDir);
@@ -40,14 +44,14 @@ export function AppCommandPalette({
     <CommandPalette
       isOpen={isOpen}
       onOpenChange={setOpen}
-      placeholder="Jump to folder, Finder view, or Harbor tool…"
+      placeholder="Jump to folder, Finder view, theme, or Pier tool…"
     >
       <CommandPaletteSection title="Favorites">
         <CommandPaletteItem
           id="fav-recents"
           icon={RiTimeLine}
           description="Finder"
-          onAction={() => navigateFinder("harbor://recents")}
+          onAction={() => navigateFinder("pier://recents")}
         >
           Recents
         </CommandPaletteItem>
@@ -90,6 +94,14 @@ export function AppCommandPalette({
           onAction={() => navigateFinder(homeDir)}
         >
           Home
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="fav-bin"
+          icon={RiDeleteBinLine}
+          description="~/.Trash"
+          onAction={() => navigateFinder("pier://trash")}
+        >
+          Bin
         </CommandPaletteItem>
       </CommandPaletteSection>
 
@@ -140,7 +152,14 @@ export function AppCommandPalette({
         </CommandPaletteItem>
       </CommandPaletteSection>
 
-      <CommandPaletteSection title="Harbor Tools">
+      <CommandPaletteSection title="Pier Tools">
+        <CommandPaletteItem
+          id="nav-apps"
+          icon={RiApps2Line}
+          onAction={() => setWorkspace("apps")}
+        >
+          App Manager
+        </CommandPaletteItem>
         <CommandPaletteItem
           id="nav-disk-map"
           icon={RiPieChart2Line}
@@ -177,6 +196,30 @@ export function AppCommandPalette({
           onAction={() => void harborApi.openInTerminal(homeDir)}
         >
           Open Home in Terminal
+        </CommandPaletteItem>
+      </CommandPaletteSection>
+
+      <CommandPaletteSection title="Appearance">
+        <CommandPaletteItem
+          id="theme-light"
+          icon={RiSunLine}
+          onAction={() => setThemeMode("light")}
+        >
+          Theme: Light
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="theme-dark"
+          icon={RiMoonLine}
+          onAction={() => setThemeMode("dark")}
+        >
+          Theme: Dark
+        </CommandPaletteItem>
+        <CommandPaletteItem
+          id="theme-system"
+          icon={RiComputerLine}
+          onAction={() => setThemeMode("system")}
+        >
+          Theme: System
         </CommandPaletteItem>
       </CommandPaletteSection>
 

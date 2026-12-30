@@ -7,18 +7,26 @@ use crate::finder;
 use crate::macos;
 use crate::models::*;
 use crate::scanner::{self, ScanControl, ScanIndex};
+use crate::thumbs;
+use chrono::Utc;
 use dashmap::DashMap;
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use std::collections::HashMap;
+use std::path::Path;
 use std::process::Child;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Emitter, State};
 
 pub struct AppState {
     pub db: Arc<Database>,
     pub scans: Arc<DashMap<String, Arc<ScanIndex>>>,
     pub scan_controls: Arc<DashMap<String, Arc<ScanControl>>>,
     pub dup_results: Arc<DashMap<String, DuplicateScanResult>>,
+    pub dup_cancels: Arc<DashMap<String, Arc<AtomicBool>>>,
     pub confirm_tokens: Arc<DashMap<String, PendingConfirmToken>>,
     pub ql_child: Mutex<Option<(String, Child)>>,
+    pub fs_watchers: Mutex<HashMap<String, RecommendedWatcher>>,
 }
 
 impl AppState {
@@ -28,8 +36,10 @@ impl AppState {
             scans: Arc::new(DashMap::new()),
             scan_controls: Arc::new(DashMap::new()),
             dup_results: Arc::new(DashMap::new()),
+            dup_cancels: Arc::new(DashMap::new()),
             confirm_tokens: Arc::new(DashMap::new()),
             ql_child: Mutex::new(None),
+            fs_watchers: Mutex::new(HashMap::new()),
         })
     }
 }
@@ -43,6 +53,7 @@ pub fn start_scan(
 ) -> Result<String, String> {
     scanner::start_scan_job(
         app,
+        state.db.clone(),
         state.scans.clone(),
         state.scan_controls.clone(),
         target_path,
@@ -162,10 +173,19 @@ pub fn start_duplicate_scan(
     duplicates::start_duplicate_scan_job(
         app,
         state.dup_results.clone(),
+        state.dup_cancels.clone(),
         idx,
         min_size_bytes.unwrap_or(1024 * 1024),
     )
     .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn cancel_duplicate_scan(state: State<'_, AppState>, job_id: String) -> Result<(), String> {
+    if let Some(flag) = state.dup_cancels.get(&job_id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -259,7 +279,8 @@ pub fn finder_list_directory(
         .scan_id
         .as_ref()
         .and_then(|id| state.scans.get(id).map(|r| r.clone()));
-    finder::list_directory(request, idx.as_deref()).map_err(|e| e.to_string())
+    finder::list_directory(request, idx.as_deref(), Some(state.db.as_ref()))
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -275,6 +296,33 @@ pub fn batch_rename_execute(paths: Vec<String>, rule: RenameRule) -> RenameResul
 #[tauri::command]
 pub fn finder_move_items(sources: Vec<String>, target_dir: String) -> Result<usize, String> {
     finder::move_items(&sources, &target_dir).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn finder_copy_items(
+    sources: Vec<String>,
+    target_dir: String,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::copy_items(&sources, &target_dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn finder_compress_items(sources: Vec<String>) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::compress_items(&sources))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn finder_extract_archive(archive_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::extract_archive(&archive_path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -299,6 +347,113 @@ pub fn finder_duplicate_items(sources: Vec<String>) -> Result<Vec<String>, Strin
 #[tauri::command]
 pub fn finder_read_preview(path: String) -> Result<FilePreviewPayload, String> {
     finder::read_file_preview(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_file_thumbnail(
+    path: String,
+    max_size: Option<u32>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        thumbs::get_file_thumbnail(&path, max_size.unwrap_or(128))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn get_path_size(path: String) -> Result<PathSizeResult, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::get_path_size(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn watch_directory(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    pane_id: String,
+    path: String,
+) -> Result<(), String> {
+    let mut watchers = state
+        .fs_watchers
+        .lock()
+        .map_err(|e| format!("Watcher lock poisoned: {}", e))?;
+    watchers.remove(&pane_id);
+
+    if path.is_empty() || path.starts_with("pier://") || path.starts_with("harbor://") {
+        return Ok(());
+    }
+    let watch_path = Path::new(&path);
+    if !watch_path.exists() || !watch_path.is_dir() {
+        return Ok(());
+    }
+
+    let last_emit = Arc::new(AtomicI64::new(0));
+    let app_clone = app.clone();
+    let pane_clone = pane_id.clone();
+    let path_clone = path.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        if res.is_err() {
+            return;
+        }
+        let now = Utc::now().timestamp_millis();
+        let prev = last_emit.load(Ordering::Relaxed);
+        if now - prev < 250 {
+            return;
+        }
+        last_emit.store(now, Ordering::Relaxed);
+        let _ = app_clone.emit(
+            "finder:fs-changed",
+            FsChangeEvent {
+                pane_id: pane_clone.clone(),
+                path: path_clone.clone(),
+            },
+        );
+    })
+    .map_err(|e| e.to_string())?;
+
+    if watcher.watch(watch_path, RecursiveMode::NonRecursive).is_ok() {
+        watchers.insert(pane_id, watcher);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn get_trash_info() -> Result<TrashInfo, String> {
+    tauri::async_runtime::spawn_blocking(executor::get_trash_info)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn empty_trash() -> Result<u64, String> {
+    tauri::async_runtime::spawn_blocking(executor::empty_trash)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn put_back_trash_items(
+    state: State<'_, AppState>,
+    trash_paths: Vec<String>,
+) -> Result<RestoreResult, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || executor::put_back_trash_items(&db, &trash_paths))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn list_installed_apps() -> Result<Vec<InstalledAppInfo>, String> {
+    tauri::async_runtime::spawn_blocking(apps::list_installed_apps)
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

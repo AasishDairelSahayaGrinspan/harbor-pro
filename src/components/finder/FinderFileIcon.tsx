@@ -10,14 +10,20 @@ import {
   RiMusic2Line,
   RiShieldCheckFill,
 } from "@remixicon/react";
+import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
 import { cx } from "@/utils/cx";
 import type { FinderEntry } from "@shared/types";
+
+const THUMB_EXTS = new Set([
+  "png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "tiff", "tif", "bmp",
+  "pdf", "mp4", "mov", "m4v", "mkv", "webm", "avi",
+]);
 
 interface FinderFileIconProps {
   entry: Pick<
     FinderEntry,
     "name" | "isDir" | "isSymlink" | "isAlias" | "extension" | "riskTier"
-  >;
+  > & { path?: string };
   size?: number;
   selected?: boolean;
   className?: string;
@@ -48,7 +54,7 @@ function docBadgeMeta(ext: string): {
   if (e === "pdf") {
     return { label: "PDF", barClass: "bg-status-rose-background", textClass: "text-status-rose-text" };
   }
-  if (["png", "jpg", "jpeg", "webp", "heic", "gif", "svg"].includes(e)) {
+  if (["png", "jpg", "jpeg", "webp", "heic", "heif", "gif", "svg"].includes(e)) {
     return { label: e.toUpperCase().slice(0, 4), barClass: "bg-status-cyan-background", textClass: "text-status-cyan-text" };
   }
   if (["mp4", "mov", "mkv", "avi", "webm", "m4v"].includes(e)) {
@@ -78,7 +84,8 @@ function docBadgeMeta(ext: string): {
 
 /**
  * macOS Sequoia/Sonoma-faithful vector folder & document icons using BoardUI
- * semantic tokens (no raw hex literals) plus subtle alias and Harbor risk indicators.
+ * semantic tokens (no raw hex literals), upgraded with native cached .app icons
+ * and HEIC/PDF/video thumbnails inside the Pier desktop app.
  */
 export function FinderFileIcon({
   entry,
@@ -89,13 +96,28 @@ export function FinderFileIcon({
   const isApp = entry.name.toLowerCase().endsWith(".app");
   const showDetail = size >= 36;
   const showRiskBadge = size >= 28 && (entry.riskTier === "protected" || entry.riskTier === "safe");
+  const wantsThumb =
+    Boolean(entry.path) &&
+    ((isApp && size >= 16) ||
+      (!entry.isDir && size >= 36 && THUMB_EXTS.has(entry.extension.toLowerCase())));
+  const thumb = useFileThumbnail(entry.path, Math.max(64, size * 2), wantsThumb);
 
   return (
     <span
       className={cx("relative inline-flex shrink-0 items-center justify-center", className)}
       style={{ width: size, height: size }}
     >
-      {entry.isDir && !isApp ? (
+      {thumb ? (
+        <img
+          src={thumb}
+          alt=""
+          draggable={false}
+          className={cx(
+            "h-full w-full object-contain",
+            !isApp && "rounded-md border border-separator-border/70 bg-background-primary-default object-cover shadow-2xs",
+          )}
+        />
+      ) : entry.isDir && !isApp ? (
         <>
           <svg
             viewBox="0 0 64 56"
@@ -210,7 +232,7 @@ export function FinderFileIcon({
         </span>
       )}
 
-      {/* Harbor Pro Risk Shield/Lock micro-badge on medium/large icons */}
+      {/* Pier Risk Shield/Lock micro-badge on medium/large icons */}
       {showRiskBadge && (
         <span
           aria-hidden

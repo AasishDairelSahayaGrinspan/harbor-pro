@@ -2,7 +2,7 @@ use crate::cleaner::{is_protected_path, PendingConfirmToken};
 use crate::db::Database;
 use crate::models::{
     AuditItemRecord, CleanupBatch, CleanupExecutionRequest, CleanupItemOutcome, CleanupResult,
-    DeletionMode, RestoreResult,
+    DeletionMode, RestoreResult, TrashInfo,
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
@@ -338,6 +338,150 @@ pub fn restore_from_trash(db: &Arc<Database>, batch_id: &str) -> Result<RestoreR
 
     Ok(RestoreResult {
         batch_id: batch_id.to_string(),
+        restored_count,
+        failed_count,
+        errors,
+    })
+}
+
+pub fn get_trash_info() -> TrashInfo {
+    let Some(home) = dirs::home_dir() else {
+        return TrashInfo {
+            item_count: 0,
+            total_bytes: 0,
+        };
+    };
+    let trash_dir = home.join(".Trash");
+    let Ok(entries) = std::fs::read_dir(&trash_dir) else {
+        return TrashInfo {
+            item_count: 0,
+            total_bytes: 0,
+        };
+    };
+    let mut item_count = 0usize;
+    let mut total_bytes = 0u64;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".DS_Store" {
+            continue;
+        }
+        item_count += 1;
+        total_bytes = total_bytes.saturating_add(crate::apps::dir_size_bytes(&entry.path()));
+    }
+    TrashInfo {
+        item_count,
+        total_bytes,
+    }
+}
+
+pub fn empty_trash() -> Result<u64> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("Couldn't determine home directory"))?;
+    let trash_dir = home.join(".Trash");
+    if !trash_dir.exists() {
+        return Ok(0);
+    }
+    let canon_trash = std::fs::canonicalize(&trash_dir).unwrap_or_else(|_| trash_dir.clone());
+    let mut reclaimed = 0u64;
+    let entries = std::fs::read_dir(&trash_dir)
+        .map_err(|e| anyhow!("Cannot read ~/.Trash: {}", e))?;
+
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name == ".DS_Store" {
+            continue;
+        }
+        if p.parent() != Some(trash_dir.as_path()) && p.parent() != Some(canon_trash.as_path()) {
+            continue;
+        }
+        let size = crate::apps::dir_size_bytes(&p);
+        let Ok(meta) = std::fs::symlink_metadata(&p) else {
+            continue;
+        };
+        let res = if meta.is_dir() && !meta.file_type().is_symlink() {
+            std::fs::remove_dir_all(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        if res.is_ok() {
+            reclaimed = reclaimed.saturating_add(size);
+        }
+    }
+    Ok(reclaimed)
+}
+
+pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Result<RestoreResult> {
+    let home = dirs::home_dir().ok_or_else(|| anyhow!("Couldn't determine home directory"))?;
+    let trash_dir = home.join(".Trash");
+    let canon_trash = std::fs::canonicalize(&trash_dir).unwrap_or_else(|_| trash_dir.clone());
+    let desktop = home.join("Desktop");
+
+    let mut restored_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut errors = Vec::new();
+    let mut batch_ids = Vec::new();
+
+    for raw in trash_paths {
+        let tp = Path::new(raw);
+        let in_trash = tp.starts_with(&trash_dir) || tp.starts_with(&canon_trash);
+        if !in_trash || std::fs::symlink_metadata(tp).is_err() {
+            errors.push(format!("Item not found in Bin: {}", raw));
+            failed_count += 1;
+            continue;
+        }
+
+        if let Some((batch_id, item_id, original_path)) = db.find_audit_original_for_trash(raw) {
+            let orig = Path::new(&original_path);
+            if orig.exists() {
+                errors.push(format!("Destination already exists: {}", original_path));
+                failed_count += 1;
+                continue;
+            }
+            if let Some(parent) = orig.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            match std::fs::rename(tp, orig) {
+                Ok(()) => {
+                    restored_count += 1;
+                    let _ = db.mark_items_restored(&batch_id, &[item_id]);
+                    if !batch_ids.contains(&batch_id) {
+                        batch_ids.push(batch_id);
+                    }
+                }
+                Err(err) => {
+                    errors.push(format!("Couldn't restore {}: {}", original_path, err));
+                    failed_count += 1;
+                }
+            }
+        } else {
+            let Some(fname) = tp.file_name() else {
+                failed_count += 1;
+                continue;
+            };
+            let dest = desktop.join(fname);
+            if dest.exists() {
+                errors.push(format!(
+                    "{} already exists on Desktop (original path unknown)",
+                    fname.to_string_lossy()
+                ));
+                failed_count += 1;
+                continue;
+            }
+            let _ = std::fs::create_dir_all(&desktop);
+            match std::fs::rename(tp, &dest) {
+                Ok(()) => {
+                    restored_count += 1;
+                }
+                Err(err) => {
+                    errors.push(format!("Couldn't move {} to Desktop: {}", fname.to_string_lossy(), err));
+                    failed_count += 1;
+                }
+            }
+        }
+    }
+
+    Ok(RestoreResult {
+        batch_id: batch_ids.into_iter().next().unwrap_or_else(|| "trash".into()),
         restored_count,
         failed_count,
         errors,

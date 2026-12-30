@@ -1,8 +1,8 @@
 {
-  "name": "harbor-pro",
+  "name": "pier",
   "private": true,
   "version": "1.0.0",
-  "description": "Harbor Pro — macOS Disk Cleaner & Finder",
+  "description": "Pier — macOS Disk Cleaner & Finder",
   "type": "module",
   "scripts": {
     "dev": "vite",

@@ -16,11 +16,31 @@ import { Chip } from "@/components/base/badges/chip";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
+import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
 import { baseName, formatBytes } from "@/lib/format";
 import { AnimatedBytes } from "@/lib/motion";
 import type { AppUninstallInspection } from "@shared/types";
+
+function UninstallAppThumb({ path }: { path: string }) {
+  const thumb = useFileThumbnail(path, 64, true);
+  if (thumb) {
+    return (
+      <img
+        src={thumb}
+        alt=""
+        className="mt-0.5 size-9 shrink-0 rounded-lg object-contain"
+        draggable={false}
+      />
+    );
+  }
+  return (
+    <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-primary-default text-accent-500">
+      <RiApps2Line className="size-5" aria-hidden />
+    </div>
+  );
+}
 
 export function AppUninstallModal({
   onCompleted,
@@ -204,9 +224,7 @@ export function AppUninstallModal({
             {/* App bundle card */}
             <div className="flex items-start justify-between gap-3 rounded-xl border border-separator-border bg-background-secondary-default/60 p-3">
               <div className="flex min-w-0 items-start gap-2.5">
-                <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-primary-default text-accent-500">
-                  <RiApps2Line className="size-5" aria-hidden />
-                </div>
+                <UninstallAppThumb path={inspection.appPath} />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <span className="truncate text-body-semibold text-text-primary">

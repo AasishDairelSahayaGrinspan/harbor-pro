@@ -22,11 +22,31 @@ import {
 } from "@/components/base/segmented-control/segmented-control";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
+import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
 import { baseName, formatBytes } from "@/lib/format";
 import { cx } from "@/utils/cx";
 import type { AppBundleMeta, AppInstallInspection } from "@shared/types";
+
+function InstallAppThumb({ path }: { path: string }) {
+  const thumb = useFileThumbnail(path, 64, true);
+  if (thumb) {
+    return (
+      <img
+        src={thumb}
+        alt=""
+        className="mt-0.5 size-9 shrink-0 rounded-lg object-contain"
+        draggable={false}
+      />
+    );
+  }
+  return (
+    <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-primary-default text-accent-500">
+      <RiApps2Line className="size-5" aria-hidden />
+    </div>
+  );
+}
 
 export function AppInstallModal({
   onCompleted,
@@ -270,9 +290,7 @@ export function AppInstallModal({
                     )}
                   >
                     <div className="flex min-w-0 items-start gap-2.5">
-                      <div className="mt-0.5 flex size-9 shrink-0 items-center justify-center rounded-lg border border-separator-border bg-background-primary-default text-accent-500">
-                        <RiApps2Line className="size-5" aria-hidden />
-                      </div>
+                      <InstallAppThumb path={app.sourcePath} />
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="truncate text-body-semibold text-text-primary">

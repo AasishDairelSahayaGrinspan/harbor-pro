@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default desktop permissions for Harbor Pro",
+  "description": "Default desktop permissions for Pier",
   "windows": ["main"],
   "permissions": [
     "core:default",

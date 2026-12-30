@@ -26,6 +26,7 @@ export interface CommonViewProps {
   entries: FinderEntry[];
   loading: boolean;
   selectedPaths: Set<string>;
+  activePath?: string | null;
   renamingPath: string | null;
   renameDraft: string;
   onRenameDraftChange: (v: string) => void;
@@ -34,7 +35,22 @@ export interface CommonViewProps {
   onSelect: (entry: FinderEntry, opts: { meta: boolean; shift: boolean }) => void;
   onClearSelection: () => void;
   onDoubleClick: (entry: FinderEntry) => void;
+  onDropOnFolder?: (paths: string[], targetDir: string, copy: boolean) => void;
+  inTrash?: boolean;
   actions: FinderItemActions;
+}
+
+const DRAG_MIME = "application/x-pier-paths";
+
+function readDraggedPaths(dt: DataTransfer): string[] {
+  const raw = dt.getData(DRAG_MIME);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 /* ---------------------------------------------------------------- List View */
@@ -43,6 +59,7 @@ export function FinderListView({
   entries,
   loading,
   selectedPaths,
+  activePath,
   renamingPath,
   renameDraft,
   onRenameDraftChange,
@@ -51,6 +68,8 @@ export function FinderListView({
   onSelect,
   onClearSelection,
   onDoubleClick,
+  onDropOnFolder,
+  inTrash = false,
   actions,
   sortBy,
   sortAsc,
@@ -62,6 +81,7 @@ export function FinderListView({
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const fade = useScrollFade();
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
   const virtualizer = useVirtualizer({
     count: entries.length,
@@ -69,6 +89,14 @@ export function FinderListView({
     estimateSize: () => 30,
     overscan: 16,
   });
+
+  useEffect(() => {
+    if (!activePath) return;
+    const idx = entries.findIndex((e) => e.path === activePath);
+    if (idx >= 0) {
+      virtualizer.scrollToIndex(idx, { align: "auto" });
+    }
+  }, [activePath, entries, virtualizer]);
 
   const SortCaret = ({ field }: { field: SortField }) => {
     if (sortBy !== field) return null;
@@ -152,16 +180,42 @@ export function FinderListView({
                 const selected = selectedPaths.has(entry.path);
                 const isRenaming = renamingPath === entry.path;
                 const isEven = vRow.index % 2 === 1;
+                const isDropTarget = dropTargetPath === entry.path;
                 const displaySize =
                   entry.isDir && entry.sizeIsEstimated
                     ? "--"
                     : formatBytes(entry.allocatedSize || entry.size);
 
                 return (
-                  <FinderContextMenu key={entry.path} entry={entry} actions={actions}>
+                  <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
                     <div
                       role="row"
                       aria-selected={selected}
+                      draggable={!isRenaming && !inTrash}
+                      onDragStart={(e) => {
+                        const dragPaths = selected ? [...selectedPaths] : [entry.path];
+                        e.dataTransfer.setData(DRAG_MIME, JSON.stringify(dragPaths));
+                        e.dataTransfer.effectAllowed = "copyMove";
+                      }}
+                      onDragOver={(e) => {
+                        if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                        setDropTargetPath(entry.path);
+                      }}
+                      onDragLeave={() => {
+                        if (dropTargetPath === entry.path) setDropTargetPath(null);
+                      }}
+                      onDrop={(e) => {
+                        if (!entry.isDir || !onDropOnFolder) return;
+                        const paths = readDraggedPaths(e.dataTransfer);
+                        if (paths.length === 0) return;
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDropTargetPath(null);
+                        onDropOnFolder(paths, entry.path, e.altKey);
+                      }}
                       style={{
                         position: "absolute",
                         top: 0,
@@ -186,6 +240,7 @@ export function FinderListView({
                           : isEven
                             ? "bg-background-secondary-default/45 text-text-primary hover:bg-background-primary-hover"
                             : "bg-background-primary-default text-text-primary hover:bg-background-primary-hover",
+                        isDropTarget && "ring-2 ring-inset ring-accent-500",
                       )}
                     >
                       {/* Name + Icon + Tags + Risk Micro-Badge */}
@@ -235,7 +290,7 @@ export function FinderListView({
 
                         {entry.riskTier === "protected" && (
                           <span
-                            title={entry.riskReason ?? "Protected by Harbor Pro"}
+                            title={entry.riskReason ?? "Protected by Pier"}
                             className={cx(
                               "inline-flex shrink-0 items-center",
                               selected ? "text-text-white/90" : "text-status-rose-text",
@@ -313,10 +368,13 @@ export function FinderIconView({
   onSelect,
   onClearSelection,
   onDoubleClick,
+  onDropOnFolder,
+  inTrash = false,
   actions,
   iconSize,
 }: CommonViewProps & { iconSize: number }) {
   const fade = useScrollFade();
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const tileWidth = Math.max(96, iconSize + 44);
 
   return (
@@ -349,85 +407,117 @@ export function FinderIconView({
             {entries.map((entry, idx) => {
               const selected = selectedPaths.has(entry.path);
               const isRenaming = renamingPath === entry.path;
+              const isDropTarget = dropTargetPath === entry.path;
               const showFolderSize = !entry.isDir || !entry.sizeIsEstimated;
               const staggerDelay = idx < 28 ? idx * 0.012 : 0;
 
               return (
-                <FinderContextMenu key={entry.path} entry={entry} actions={actions}>
-                  <motion.div
-                    role="gridcell"
-                    aria-selected={selected}
-                    initial={idx < 28 ? { opacity: 0, y: 6, scale: 0.96 } : false}
-                    animate={{ opacity: 1, y: 0, scale: 1 }}
-                    transition={{ duration: 0.18, delay: staggerDelay, ease: MAC_EASE }}
-                    whileHover={{ y: -2 }}
-                    whileTap={{ scale: 0.98 }}
-                    onClick={(e) =>
-                      onSelect(entry, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })
-                    }
-                    onContextMenu={() => {
-                      if (!selected) onSelect(entry, { meta: false, shift: false });
+                <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
+                  <div
+                    draggable={!isRenaming && !inTrash}
+                    onDragStart={(e) => {
+                      const dragPaths = selected ? [...selectedPaths] : [entry.path];
+                      e.dataTransfer.setData(DRAG_MIME, JSON.stringify(dragPaths));
+                      e.dataTransfer.effectAllowed = "copyMove";
                     }}
-                    onDoubleClick={() => onDoubleClick(entry)}
-                    className="group flex cursor-default flex-col items-center gap-1.5 rounded-xl p-2 text-center select-none"
+                    onDragOver={(e) => {
+                      if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                      setDropTargetPath(entry.path);
+                    }}
+                    onDragLeave={() => {
+                      if (dropTargetPath === entry.path) setDropTargetPath(null);
+                    }}
+                    onDrop={(e) => {
+                      if (!entry.isDir || !onDropOnFolder) return;
+                      const paths = readDraggedPaths(e.dataTransfer);
+                      if (paths.length === 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setDropTargetPath(null);
+                      onDropOnFolder(paths, entry.path, e.altKey);
+                    }}
                   >
-                    {/* macOS subtle gray tile behind icon when selected */}
-                    <div
+                    <motion.div
+                      role="gridcell"
+                      aria-selected={selected}
+                      initial={idx < 28 ? { opacity: 0, y: 6, scale: 0.96 } : false}
+                      animate={{ opacity: 1, y: 0, scale: 1 }}
+                      transition={{ duration: 0.18, delay: staggerDelay, ease: MAC_EASE }}
+                      whileHover={{ y: -2 }}
+                      whileTap={{ scale: 0.98 }}
+                      onClick={(e) =>
+                        onSelect(entry, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })
+                      }
+                      onContextMenu={() => {
+                        if (!selected) onSelect(entry, { meta: false, shift: false });
+                      }}
+                      onDoubleClick={() => onDoubleClick(entry)}
                       className={cx(
-                        "flex items-center justify-center rounded-xl p-2 transition-[background-color,transform] duration-150",
-                        selected
-                          ? "bg-background-tertiary-default"
-                          : "group-hover:bg-background-secondary-default/70",
+                        "group flex cursor-default flex-col items-center gap-1.5 rounded-xl p-2 text-center select-none",
+                        isDropTarget && "ring-2 ring-inset ring-accent-500",
                       )}
                     >
-                      <FinderFileIcon entry={entry} size={iconSize} />
-                    </div>
-
-                    {isRenaming ? (
-                      <input
-                        autoFocus
-                        value={renameDraft}
-                        onClick={(e) => e.stopPropagation()}
-                        onDoubleClick={(e) => e.stopPropagation()}
-                        onChange={(e) => onRenameDraftChange(e.target.value)}
-                        onBlur={() => onRenameCommit(entry)}
-                        onKeyDown={(e) => {
-                          e.stopPropagation();
-                          if (e.key === "Enter") onRenameCommit(entry);
-                          if (e.key === "Escape") onRenameCancel();
-                        }}
-                        className="w-full rounded border border-border-focus-ring bg-background-primary-default px-1.5 py-0.5 text-center text-caption-1-regular text-text-primary outline-none"
-                      />
-                    ) : (
-                      <div className="flex max-w-full flex-col items-center gap-0.5">
-                        <span
-                          className={cx(
-                            "line-clamp-2 max-w-full rounded-md px-1.5 py-0.5 text-caption-1-medium break-words transition-colors duration-120",
-                            selected
-                              ? "bg-accent-500 text-text-white"
-                              : "text-text-primary",
-                            entry.isHidden && !selected && "opacity-60",
-                          )}
-                        >
-                          {entry.name}
-                        </span>
-                        <div className="flex items-center justify-center gap-1">
-                          {entry.tags.map((t) => (
-                            <span
-                              key={t.name}
-                              title={t.name}
-                              className={cx("size-2 rounded-full", tagColorDotClass(t.colorIndex))}
-                            />
-                          ))}
-                          {showFolderSize && (
-                            <span className="font-mono text-[10px] text-text-tertiary tabular-nums">
-                              {formatBytes(entry.allocatedSize || entry.size)}
-                            </span>
-                          )}
-                        </div>
+                      {/* macOS subtle gray tile behind icon when selected */}
+                      <div
+                        className={cx(
+                          "flex items-center justify-center rounded-xl p-2 transition-[background-color,transform] duration-150",
+                          selected
+                            ? "bg-background-tertiary-default"
+                            : "group-hover:bg-background-secondary-default/70",
+                        )}
+                      >
+                        <FinderFileIcon entry={entry} size={iconSize} />
                       </div>
-                    )}
-                  </motion.div>
+
+                      {isRenaming ? (
+                        <input
+                          autoFocus
+                          value={renameDraft}
+                          onClick={(e) => e.stopPropagation()}
+                          onDoubleClick={(e) => e.stopPropagation()}
+                          onChange={(e) => onRenameDraftChange(e.target.value)}
+                          onBlur={() => onRenameCommit(entry)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation();
+                            if (e.key === "Enter") onRenameCommit(entry);
+                            if (e.key === "Escape") onRenameCancel();
+                          }}
+                          className="w-full rounded border border-border-focus-ring bg-background-primary-default px-1.5 py-0.5 text-center text-caption-1-regular text-text-primary outline-none"
+                        />
+                      ) : (
+                        <div className="flex max-w-full flex-col items-center gap-0.5">
+                          <span
+                            className={cx(
+                              "line-clamp-2 max-w-full rounded-md px-1.5 py-0.5 text-caption-1-medium break-words transition-colors duration-120",
+                              selected
+                                ? "bg-accent-500 text-text-white"
+                                : "text-text-primary",
+                              entry.isHidden && !selected && "opacity-60",
+                            )}
+                          >
+                            {entry.name}
+                          </span>
+                          <div className="flex items-center justify-center gap-1">
+                            {entry.tags.map((t) => (
+                              <span
+                                key={t.name}
+                                title={t.name}
+                                className={cx("size-2 rounded-full", tagColorDotClass(t.colorIndex))}
+                              />
+                            ))}
+                            {showFolderSize && (
+                              <span className="font-mono text-[10px] text-text-tertiary tabular-nums">
+                                {formatBytes(entry.allocatedSize || entry.size)}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
+                    </motion.div>
+                  </div>
                 </FinderContextMenu>
               );
             })}
@@ -452,17 +542,22 @@ function MillerColumnPanel({
   colIndex,
   isActiveColumn,
   actions,
+  inTrash,
   onPickEntry,
   onDoubleClick,
+  onDropOnFolder,
 }: {
   col: MillerColumn;
   colIndex: number;
   isActiveColumn: boolean;
   actions: FinderItemActions;
+  inTrash?: boolean;
   onPickEntry: (entry: FinderEntry) => void;
   onDoubleClick: (entry: FinderEntry) => void;
+  onDropOnFolder?: (paths: string[], targetDir: string, copy: boolean) => void;
 }) {
   const fade = useScrollFade();
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
   return (
     <motion.div
@@ -482,11 +577,36 @@ function MillerColumnPanel({
         ) : (
           col.entries.map((entry) => {
             const isPicked = col.selectedPath === entry.path;
+            const isDropTarget = dropTargetPath === entry.path;
             return (
-              <FinderContextMenu key={entry.path} entry={entry} actions={actions}>
+              <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
                 <div
                   role="option"
                   aria-selected={isPicked}
+                  draggable={!inTrash}
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData(DRAG_MIME, JSON.stringify([entry.path]));
+                    e.dataTransfer.effectAllowed = "copyMove";
+                  }}
+                  onDragOver={(e) => {
+                    if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                    setDropTargetPath(entry.path);
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetPath === entry.path) setDropTargetPath(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!entry.isDir || !onDropOnFolder) return;
+                    const paths = readDraggedPaths(e.dataTransfer);
+                    if (paths.length === 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropTargetPath(null);
+                    onDropOnFolder(paths, entry.path, e.altKey);
+                  }}
                   onClick={() => onPickEntry(entry)}
                   onContextMenu={() => onPickEntry(entry)}
                   onDoubleClick={() => onDoubleClick(entry)}
@@ -497,6 +617,7 @@ function MillerColumnPanel({
                         ? "bg-accent-500 text-text-white"
                         : "bg-background-tertiary-default text-text-primary"
                       : "text-text-primary hover:bg-background-primary-hover",
+                    isDropTarget && "ring-2 ring-inset ring-accent-500",
                   )}
                 >
                   <FinderFileIcon
@@ -545,8 +666,10 @@ export function FinderColumnView({
   selectedCount,
   selectedBytes,
   actions,
+  inTrash = false,
   onSelectSingle,
   onNavigate,
+  onDropOnFolder,
 }: {
   rootPath: string;
   rootEntries: FinderEntry[];
@@ -559,8 +682,10 @@ export function FinderColumnView({
   selectedCount: number;
   selectedBytes: number;
   actions: FinderItemActions;
+  inTrash?: boolean;
   onSelectSingle: (entry: FinderEntry | null) => void;
   onNavigate: (path: string) => void;
+  onDropOnFolder?: (paths: string[], targetDir: string, copy: boolean) => void;
 }) {
   const [subColumns, setSubColumns] = useState<MillerColumn[]>([]);
   const [rootPicked, setRootPicked] = useState<string | null>(null);
@@ -673,11 +798,13 @@ export function FinderColumnView({
             colIndex={idx}
             isActiveColumn={idx === focusedColIdx}
             actions={actions}
+            inTrash={inTrash}
             onPickEntry={(entry) => void handlePickInColumn(idx, entry)}
             onDoubleClick={(entry) => {
               if (entry.isDir) onNavigate(entry.path);
               else actions.onOpen(entry);
             }}
+            onDropOnFolder={onDropOnFolder}
           />
         ))}
         <FinderPreviewPane
@@ -709,6 +836,8 @@ export function FinderGalleryView({
   selectedBytes,
   onSelect,
   onDoubleClick,
+  onDropOnFolder,
+  inTrash = false,
   actions,
 }: {
   entries: FinderEntry[];
@@ -718,10 +847,13 @@ export function FinderGalleryView({
   selectedBytes: number;
   onSelect: (entry: FinderEntry, opts: { meta: boolean; shift: boolean }) => void;
   onDoubleClick: (entry: FinderEntry) => void;
+  onDropOnFolder?: (paths: string[], targetDir: string, copy: boolean) => void;
+  inTrash?: boolean;
   actions: FinderItemActions;
 }) {
   const heroEntry = activeEntry ?? entries[0] ?? null;
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
+  const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
 
   useEffect(() => {
     if (!heroEntry || heroEntry.isDir || heroEntry.isSymlink) {
@@ -799,37 +931,68 @@ export function FinderGalleryView({
             const selected =
               selectedPaths.has(entry.path) ||
               (selectedPaths.size === 0 && heroEntry?.path === entry.path);
+            const isDropTarget = dropTargetPath === entry.path;
             return (
-              <FinderContextMenu key={entry.path} entry={entry} actions={actions}>
-                <motion.button
-                  type="button"
-                  whileHover={{ y: -2 }}
-                  whileTap={{ scale: 0.96 }}
-                  onClick={(e) =>
-                    onSelect(entry, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })
-                  }
-                  onContextMenu={() => onSelect(entry, { meta: false, shift: false })}
-                  onDoubleClick={() => onDoubleClick(entry)}
-                  className={cx(
-                    "relative flex h-[84px] w-[84px] shrink-0 cursor-default flex-col items-center justify-center gap-1 rounded-xl p-1.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
-                    !selected && "hover:bg-background-primary-hover",
-                  )}
+              <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
+                <div
+                  draggable={!inTrash}
+                  onDragStart={(e) => {
+                    const dragPaths = selected ? [...selectedPaths] : [entry.path];
+                    e.dataTransfer.setData(DRAG_MIME, JSON.stringify(dragPaths));
+                    e.dataTransfer.effectAllowed = "copyMove";
+                  }}
+                  onDragOver={(e) => {
+                    if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                    setDropTargetPath(entry.path);
+                  }}
+                  onDragLeave={() => {
+                    if (dropTargetPath === entry.path) setDropTargetPath(null);
+                  }}
+                  onDrop={(e) => {
+                    if (!entry.isDir || !onDropOnFolder) return;
+                    const paths = readDraggedPaths(e.dataTransfer);
+                    if (paths.length === 0) return;
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setDropTargetPath(null);
+                    onDropOnFolder(paths, entry.path, e.altKey);
+                  }}
+                  className="shrink-0"
                 >
-                  {selected && (
-                    <motion.span
-                      layoutId="gallery-filmstrip-active"
-                      transition={MAC_SPRING}
-                      aria-hidden
-                      className="pointer-events-none absolute inset-0 rounded-xl border border-accent-500 bg-accent-50 ring-2 ring-accent-500/25"
-                    />
-                  )}
-                  <span className="relative z-10">
-                    <FinderFileIcon entry={entry} size={42} />
-                  </span>
-                  <span className="relative z-10 w-full truncate text-center text-[11px] font-medium text-text-primary">
-                    {entry.name}
-                  </span>
-                </motion.button>
+                  <motion.button
+                    type="button"
+                    whileHover={{ y: -2 }}
+                    whileTap={{ scale: 0.96 }}
+                    onClick={(e) =>
+                      onSelect(entry, { meta: e.metaKey || e.ctrlKey, shift: e.shiftKey })
+                    }
+                    onContextMenu={() => onSelect(entry, { meta: false, shift: false })}
+                    onDoubleClick={() => onDoubleClick(entry)}
+                    className={cx(
+                      "relative flex h-[84px] w-[84px] shrink-0 cursor-default flex-col items-center justify-center gap-1 rounded-xl p-1.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
+                      !selected && "hover:bg-background-primary-hover",
+                      isDropTarget && "ring-2 ring-inset ring-accent-500",
+                    )}
+                  >
+                    {selected && (
+                      <motion.span
+                        layoutId="gallery-filmstrip-active"
+                        transition={MAC_SPRING}
+                        aria-hidden
+                        className="pointer-events-none absolute inset-0 rounded-xl border border-accent-500 bg-accent-50 ring-2 ring-accent-500/25"
+                      />
+                    )}
+                    <span className="relative z-10">
+                      <FinderFileIcon entry={entry} size={42} />
+                    </span>
+                    <span className="relative z-10 w-full truncate text-center text-[11px] font-medium text-text-primary">
+                      {entry.name}
+                    </span>
+                  </motion.button>
+                </div>
               </FinderContextMenu>
             );
           })}

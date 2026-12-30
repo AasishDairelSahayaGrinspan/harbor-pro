@@ -27,7 +27,7 @@ import {
 } from "@/lib/format";
 import { FAST_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
-import type { FilePreviewPayload, FinderEntry } from "@shared/types";
+import type { FilePreviewPayload, FinderEntry, PathSizeResult } from "@shared/types";
 
 interface FinderPreviewPaneProps {
   entry: FinderEntry | null;
@@ -61,26 +61,53 @@ export function FinderPreviewPane({
   const homeDir = useHarborStore((s) => s.homeDir);
   const fade = useScrollFade();
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
+  const [measuredSize, setMeasuredSize] = useState<PathSizeResult | null>(null);
+  const [measuring, setMeasuring] = useState(false);
 
   useEffect(() => {
     fade.reset();
-    if (!entry || entry.isDir || entry.isSymlink) {
+    if (!entry) {
       setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(false);
       return;
     }
     let cancelled = false;
-    void harborApi
-      .finderReadPreview(entry.path)
-      .then((res) => {
-        if (!cancelled) setPreview(res);
-      })
-      .catch(() => {
-        if (!cancelled) setPreview(null);
-      });
+    if (!entry.isDir && !entry.isSymlink) {
+      setMeasuredSize(null);
+      setMeasuring(false);
+      void harborApi
+        .finderReadPreview(entry.path)
+        .then((res) => {
+          if (!cancelled) setPreview(res);
+        })
+        .catch(() => {
+          if (!cancelled) setPreview(null);
+        });
+    } else if (entry.isDir && entry.sizeIsEstimated) {
+      setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(true);
+      void harborApi
+        .getPathSize(entry.path)
+        .then((res) => {
+          if (!cancelled) setMeasuredSize(res);
+        })
+        .catch(() => {
+          if (!cancelled) setMeasuredSize(null);
+        })
+        .finally(() => {
+          if (!cancelled) setMeasuring(false);
+        });
+    } else {
+      setPreview(null);
+      setMeasuredSize(null);
+      setMeasuring(false);
+    }
     return () => {
       cancelled = true;
     };
-  }, [entry?.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [entry?.path, entry?.isDir, entry?.isSymlink, entry?.sizeIsEstimated]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!entry) {
     return (
@@ -172,6 +199,9 @@ export function FinderPreviewPane({
                 {(!entry.isDir || !entry.sizeIsEstimated) && (
                   <> — {formatBytes(primarySize)}</>
                 )}
+                {entry.isDir && entry.sizeIsEstimated && measuredSize && (
+                  <> — {formatBytes(measuredSize.allocatedBytes || measuredSize.logicalBytes)}</>
+                )}
               </p>
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 <Chip
@@ -229,10 +259,22 @@ export function FinderPreviewPane({
                   <dt className="shrink-0 text-text-tertiary">APFS Size</dt>
                   <dd className="truncate text-end font-mono text-text-primary tabular-nums">
                     {entry.isDir && entry.sizeIsEstimated
-                      ? "Scan to measure"
+                      ? measuring
+                        ? "Measuring…"
+                        : measuredSize
+                          ? formatBytes(measuredSize.allocatedBytes || measuredSize.logicalBytes)
+                          : "Unavailable"
                       : formatBytes(primarySize)}
                   </dd>
                 </div>
+                {entry.isDir && measuredSize && (
+                  <div className="flex items-baseline justify-between gap-2">
+                    <dt className="shrink-0 text-text-tertiary">Files</dt>
+                    <dd className="truncate text-end font-mono text-text-primary tabular-nums">
+                      {measuredSize.fileCount.toLocaleString("en-US")}
+                    </dd>
+                  </div>
+                )}
                 <div className="flex items-baseline justify-between gap-2">
                   <dt className="shrink-0 text-text-tertiary">Mode</dt>
                   <dd dir="ltr" className="truncate text-end font-mono text-text-secondary">

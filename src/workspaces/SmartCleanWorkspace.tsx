@@ -1,7 +1,10 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  RiAddLine,
   RiDeleteBinLine,
+  RiEyeLine,
+  RiFolderOpenLine,
   RiHistoryLine,
   RiLockLine,
   RiRestartLine,
@@ -12,6 +15,8 @@ import { Accordion, AccordionItem } from "@/components/base/accordion/accordion"
 import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
+import { Input } from "@/components/base/input/input";
+import { Select, SelectItem } from "@/components/base/select/select";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -20,11 +25,11 @@ import { toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
-import { formatBytes, formatRelativeDate } from "@/lib/format";
+import { formatBytes, formatRelativeDate, parentDir } from "@/lib/format";
 import { AnimatedBytes, ERROR_SHAKE_X, FAST_TRANSITION, MAC_EASE } from "@/lib/motion";
 import type { CleanupItem } from "@shared/types";
 
-type CleanTab = "safe" | "review" | "protected" | "history";
+type CleanTab = "safe" | "review" | "protected" | "rules" | "history";
 
 export function SmartCleanWorkspace({
   onRefreshAfterCleanup,
@@ -36,6 +41,11 @@ export function SmartCleanWorkspace({
   const stagedIds = useHarborStore((s) => s.stagedItemIds);
   const toggleStaged = useHarborStore((s) => s.toggleStagedItem);
   const setStagedIds = useHarborStore((s) => s.setStagedItemIds);
+  const customRules = useHarborStore((s) => s.customCleanupRules);
+  const addCustomRule = useHarborStore((s) => s.addCustomCleanupRule);
+  const toggleCustomRule = useHarborStore((s) => s.toggleCustomCleanupRule);
+  const removeCustomRule = useHarborStore((s) => s.removeCustomCleanupRule);
+  const navigateFinder = useHarborStore((s) => s.navigateFinder);
   const openPermanentDelete = useHarborStore((s) => s.openPermanentDelete);
   const setScanState = useHarborStore((s) => s.setScanState);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
@@ -43,6 +53,10 @@ export function SmartCleanWorkspace({
   const [tab, setTab] = useState<CleanTab>("safe");
   const [executing, setExecuting] = useState(false);
   const [shakenId, setShakenId] = useState<string | null>(null);
+  const [ruleName, setRuleName] = useState("");
+  const [rulePattern, setRulePattern] = useState("");
+  const [ruleTier, setRuleTier] = useState<"safe" | "review">("review");
+  const [ruleMinAge, setRuleMinAge] = useState("");
   const fade = useScrollFade();
 
   const allItems = useMemo<CleanupItem[]>(() => {
@@ -73,6 +87,42 @@ export function SmartCleanWorkspace({
     }
     setStagedIds(next);
     toast.success("Selected all safe cleanup targets");
+  };
+
+  const handleToggleGroup = (items: CleanupItem[]) => {
+    const selectable = items.filter((it) => it.riskTier !== "protected");
+    if (selectable.length === 0) return;
+    const allSelected = selectable.every((it) => stagedIds.has(it.id));
+    const next = new Set(stagedIds);
+    if (allSelected) {
+      for (const it of selectable) next.delete(it.id);
+    } else {
+      for (const it of selectable) next.add(it.id);
+    }
+    setStagedIds(next);
+  };
+
+  const handleAddRule = () => {
+    const name = ruleName.trim();
+    const pattern = rulePattern.trim();
+    if (!name || !pattern) {
+      toast.info("Enter both a rule name and glob pattern");
+      return;
+    }
+    const parsedAge = ruleMinAge.trim() ? Number.parseInt(ruleMinAge, 10) : null;
+    addCustomRule({
+      id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name,
+      pattern,
+      riskTier: ruleTier,
+      minAgeDays:
+        parsedAge !== null && Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : null,
+      enabled: true,
+    });
+    setRuleName("");
+    setRulePattern("");
+    setRuleMinAge("");
+    toast.success(`Added rule "${name}"`);
   };
 
   const handleMoveToTrash = async () => {
@@ -152,7 +202,7 @@ export function SmartCleanWorkspace({
     }
   };
 
-  const renderGroups = (groups: typeof safeGroups) => {
+  const renderGroups = (groups: typeof safeGroups, allowSelectGroup: boolean) => {
     if (!report) {
       return (
         <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
@@ -177,87 +227,125 @@ export function SmartCleanWorkspace({
         allowsMultipleExpanded
         defaultExpandedKeys={groups.slice(0, 3).map((g) => g.id)}
       >
-        {groups.map((group) => (
-          <AccordionItem
-            key={group.id}
-            id={group.id}
-            title={
-              <span className="flex flex-wrap items-center gap-2">
-                <span>{group.label}</span>
-                <Chip variant="caption" color="neutral">
-                  {group.itemCount}
-                </Chip>
-                <span className="font-mono text-body-2-semibold text-text-primary tabular-nums">
-                  {formatBytes(group.totalBytes)}
+        {groups.map((group) => {
+          const selectable = group.items.filter((it) => it.riskTier !== "protected");
+          const allGroupSelected =
+            selectable.length > 0 && selectable.every((it) => stagedIds.has(it.id));
+          return (
+            <AccordionItem
+              key={group.id}
+              id={group.id}
+              title={
+                <span className="flex flex-wrap items-center gap-2">
+                  <span>{group.label}</span>
+                  <Chip variant="caption" color="neutral">
+                    {group.itemCount}
+                  </Chip>
+                  <span className="font-mono text-body-2-semibold text-text-primary tabular-nums">
+                    {formatBytes(group.totalBytes)}
+                  </span>
                 </span>
-              </span>
-            }
-            description={group.description}
-          >
-            <div className="-mx-2 divide-y divide-separator-border">
-              {group.items.map((item) => {
-                const isProt = item.riskTier === "protected";
-                const checked = stagedIds.has(item.id);
-                return (
-                  <div
-                    key={item.id}
-                    className="flex items-center justify-between gap-4 px-2 py-2.5 hover:bg-background-primary-hover/60"
+              }
+              description={group.description}
+            >
+              {allowSelectGroup && selectable.length > 0 && (
+                <div className="mb-2 flex justify-end px-2">
+                  <Button
+                    variant="secondary"
+                    size="xs"
+                    onClick={() => handleToggleGroup(group.items)}
                   >
-                    <div className="flex min-w-0 items-start gap-3">
-                      {isProt ? (
-                        <motion.button
-                          type="button"
-                          animate={shakenId === item.id ? { x: ERROR_SHAKE_X } : { x: 0 }}
-                          transition={{ duration: 0.35 }}
-                          onClick={() => {
-                            setShakenId(item.id);
-                            window.setTimeout(() => setShakenId((cur) => (cur === item.id ? null : cur)), 380);
-                            toast.info("Protected by Harbor Pro", {
-                              description: item.reason,
-                            });
-                          }}
-                          className="mt-0.5 flex size-5 shrink-0 cursor-not-allowed items-center justify-center rounded-md bg-status-rose-background text-status-rose-text outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
-                          aria-label={`Protected: ${item.name}`}
-                        >
-                          <RiLockLine className="size-3.5" aria-hidden />
-                        </motion.button>
-                      ) : (
-                        <Checkbox
-                          isSelected={checked}
-                          onChange={() => toggleStaged(item.id)}
-                          aria-label={`Select ${item.name}`}
-                        />
-                      )}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-body-2-medium text-text-primary">
-                            {item.name}
-                          </span>
-                          {item.sourceHint && (
-                            <Chip variant="caption" color="blue">
-                              {item.sourceHint}
-                            </Chip>
-                          )}
-                        </div>
-                        <div dir="ltr" className="truncate font-mono text-caption-1-regular text-text-tertiary">
-                          {item.path}
+                    {allGroupSelected ? "Deselect Group" : "Select Group"}
+                  </Button>
+                </div>
+              )}
+              <div className="-mx-2 divide-y divide-separator-border">
+                {group.items.map((item) => {
+                  const isProt = item.riskTier === "protected";
+                  const checked = stagedIds.has(item.id);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex items-center justify-between gap-4 px-2 py-2.5 hover:bg-background-primary-hover/60"
+                    >
+                      <div className="flex min-w-0 items-start gap-3">
+                        {isProt ? (
+                          <motion.button
+                            type="button"
+                            animate={shakenId === item.id ? { x: ERROR_SHAKE_X } : { x: 0 }}
+                            transition={{ duration: 0.35 }}
+                            onClick={() => {
+                              setShakenId(item.id);
+                              window.setTimeout(() => setShakenId((cur) => (cur === item.id ? null : cur)), 380);
+                              toast.info("Protected by Pier", {
+                                description: item.reason,
+                              });
+                            }}
+                            className="mt-0.5 flex size-5 shrink-0 cursor-not-allowed items-center justify-center rounded-md bg-status-rose-background text-status-rose-text outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+                            aria-label={`Protected: ${item.name}`}
+                          >
+                            <RiLockLine className="size-3.5" aria-hidden />
+                          </motion.button>
+                        ) : (
+                          <Checkbox
+                            isSelected={checked}
+                            onChange={() => toggleStaged(item.id)}
+                            aria-label={`Select ${item.name}`}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-body-2-medium text-text-primary">
+                              {item.name}
+                            </span>
+                            {item.sourceHint && (
+                              <Chip variant="caption" color="blue">
+                                {item.sourceHint}
+                              </Chip>
+                            )}
+                          </div>
+                          <div dir="ltr" className="truncate font-mono text-caption-1-regular text-text-tertiary">
+                            {item.path}
+                          </div>
                         </div>
                       </div>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="hidden text-caption-1-regular text-text-secondary lg:inline">
+                          {item.reason}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leadingIcon={RiEyeLine}
+                          aria-label={`Quick Look ${item.name}`}
+                          title="Quick Look"
+                          onClick={() =>
+                            void harborApi
+                              .triggerQuickLook(item.path)
+                              .catch((err) => toast.error(String(err)))
+                          }
+                        />
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          iconOnly
+                          leadingIcon={RiFolderOpenLine}
+                          aria-label={`Open ${item.name} in Finder`}
+                          title="Open in Finder"
+                          onClick={() => navigateFinder(parentDir(item.path))}
+                        />
+                        <span className="w-20 text-end font-mono text-body-2-semibold text-text-primary tabular-nums">
+                          {formatBytes(Math.max(item.allocatedSize, item.logicalSize))}
+                        </span>
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-3">
-                      <span className="hidden text-caption-1-regular text-text-secondary lg:inline">
-                        {item.reason}
-                      </span>
-                      <span className="w-20 text-end font-mono text-body-2-semibold text-text-primary tabular-nums">
-                        {formatBytes(Math.max(item.allocatedSize, item.logicalSize))}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          </AccordionItem>
-        ))}
+                  );
+                })}
+              </div>
+            </AccordionItem>
+          );
+        })}
       </Accordion>
     );
   };
@@ -304,8 +392,11 @@ export function SmartCleanWorkspace({
           <SegmentedControlItem id="protected">
             Protected ({report?.protectedCount ?? 0})
           </SegmentedControlItem>
+          <SegmentedControlItem id="rules">
+            Custom Rules ({customRules.length})
+          </SegmentedControlItem>
           <SegmentedControlItem id="history">
-            Trash History ({auditHistory.length})
+            Bin History ({auditHistory.length})
           </SegmentedControlItem>
         </SegmentedControl>
       </div>
@@ -324,9 +415,118 @@ export function SmartCleanWorkspace({
               exit={{ opacity: 0, y: -4 }}
               transition={FAST_TRANSITION}
             >
-              {tab === "safe" && renderGroups(safeGroups)}
-              {tab === "review" && renderGroups(reviewGroups)}
-              {tab === "protected" && renderGroups(protectedGroups)}
+              {tab === "safe" && renderGroups(safeGroups, true)}
+              {tab === "review" && renderGroups(reviewGroups, true)}
+              {tab === "protected" && renderGroups(protectedGroups, false)}
+
+              {tab === "rules" && (
+                <div className="space-y-5">
+                  <div className="rounded-3xl border border-separator-border bg-background-secondary-default/45 p-5">
+                    <div className="mb-3">
+                      <h3 className="text-body-semibold text-text-primary">Add Custom Rule</h3>
+                      <p className="text-caption-1-regular text-text-secondary">
+                        Match additional caches or build artifacts using glob patterns (for example, `**/.turbo` or `**/*.log`). Changes re-classify your active scan automatically.
+                      </p>
+                    </div>
+                    <div className="grid gap-3 md:grid-cols-[1fr_1.4fr_140px_140px_auto] md:items-end">
+                      <Input
+                        label="Rule name"
+                        placeholder="Turbo cache"
+                        value={ruleName}
+                        onChange={setRuleName}
+                      />
+                      <Input
+                        label="Glob pattern"
+                        placeholder="**/.turbo"
+                        value={rulePattern}
+                        onChange={setRulePattern}
+                      />
+                      <Select
+                        label="Tier"
+                        size="sm"
+                        selectedKey={ruleTier}
+                        onSelectionChange={(k) => {
+                          if (k === "safe" || k === "review") setRuleTier(k);
+                        }}
+                      >
+                        <SelectItem id="safe">Safe</SelectItem>
+                        <SelectItem id="review">Review</SelectItem>
+                      </Select>
+                      <Input
+                        label="Min age (days)"
+                        type="number"
+                        placeholder="Any"
+                        value={ruleMinAge}
+                        onChange={setRuleMinAge}
+                      />
+                      <Button
+                        variant="primary"
+                        size="small"
+                        leadingIcon={RiAddLine}
+                        onClick={handleAddRule}
+                      >
+                        Add Rule
+                      </Button>
+                    </div>
+                  </div>
+
+                  {customRules.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-12 text-center">
+                      <RiSparklingLine className="size-7 text-foreground-icon-tertiary" aria-hidden />
+                      <div className="mt-2.5 text-body-semibold text-text-primary">No custom rules yet</div>
+                      <p className="mt-1 text-body-2-regular text-text-secondary">
+                        Create a glob rule above to extend Pier&apos;s Safe or Review cleanup lists.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-separator-border overflow-hidden rounded-3xl border border-separator-border bg-background-primary-default">
+                      {customRules.map((rule) => (
+                        <div
+                          key={rule.id}
+                          className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 hover:bg-background-primary-hover/50"
+                        >
+                          <div className="flex min-w-0 items-center gap-3">
+                            <Checkbox
+                              isSelected={rule.enabled}
+                              onChange={() => toggleCustomRule(rule.id)}
+                              aria-label={`Toggle ${rule.name}`}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="truncate text-body-2-medium text-text-primary">
+                                  {rule.name}
+                                </span>
+                                <Chip
+                                  variant="caption"
+                                  color={rule.riskTier === "safe" ? "lime" : "blue"}
+                                >
+                                  {rule.riskTier === "safe" ? "Safe" : "Review"}
+                                </Chip>
+                                {rule.minAgeDays != null && (
+                                  <Chip variant="caption" color="neutral">
+                                    ≥ {rule.minAgeDays}d old
+                                  </Chip>
+                                )}
+                              </div>
+                              <div dir="ltr" className="truncate font-mono text-caption-1-regular text-text-tertiary">
+                                {rule.pattern}
+                              </div>
+                            </div>
+                          </div>
+                          <Button
+                            variant="ghost"
+                            size="xs"
+                            iconOnly
+                            leadingIcon={RiDeleteBinLine}
+                            aria-label={`Remove ${rule.name}`}
+                            onClick={() => removeCustomRule(rule.id)}
+                          />
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {tab === "history" && (
                 <div className="space-y-2.5">
