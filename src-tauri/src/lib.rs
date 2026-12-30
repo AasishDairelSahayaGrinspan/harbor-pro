@@ -1570,4 +1570,105 @@ mod tests {
         assert!(!thumbs::is_valid_png_bytes(b"not-a-png"));
         assert!(!thumbs::is_valid_png_bytes(b"\x89PNG"));
     }
+
+    #[test]
+    fn batch_rename_rejects_nul_byte_and_dangling_symlink_collision() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("alpha.txt");
+        let dangling = dir.path().join("beta.txt");
+        fs::write(&src, b"hello").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(dir.path().join("missing-target"), &dangling).unwrap();
+
+        let src_str = src.to_string_lossy().to_string();
+        let nul_preview = finder::compute_rename_preview(
+            &[src_str.clone()],
+            &models::RenameRule::Affix {
+                prefix: "bad\0".into(),
+                suffix: String::new(),
+            },
+        );
+        assert!(!nul_preview.valid);
+        assert!(nul_preview.items[0].error.is_some());
+
+        let ws_preview = finder::compute_rename_preview(
+            &[src_str.clone()],
+            &models::RenameRule::Regex {
+                pattern: r"^alpha\.txt$".into(),
+                replacement: "   ".into(),
+            },
+        );
+        assert!(!ws_preview.valid);
+        assert!(ws_preview.items[0].error.is_some());
+
+        let collision_preview = finder::compute_rename_preview(
+            &[src_str],
+            &models::RenameRule::Regex {
+                pattern: "alpha".into(),
+                replacement: "beta".into(),
+            },
+        );
+        assert!(!collision_preview.valid);
+        assert_eq!(collision_preview.conflict_count, 1);
+        assert!(collision_preview.items[0].conflict);
+    }
+
+    #[test]
+    fn categorize_path_handles_case_insensitive_app_and_extended_types() {
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/setup.mpkg"), false),
+            "installers"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/disc.cdr"), false),
+            "installers"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/photo.heif"), false),
+            "photos"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/anim.gif"), false),
+            "photos"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/icon.svg"), false),
+            "photos"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/archive.tgz"), false),
+            "archives"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/archive.bz2"), false),
+            "archives"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/notes.markdown"), false),
+            "documents"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/tmp/data.csv"), false),
+            "documents"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/system/Library/CoreServices/foo.bin"), false),
+            "system"
+        );
+        assert_eq!(
+            scanner::categorize_path(Path::new("/custom/Demo.APP/Contents/MacOS/demo"), false),
+            "system"
+        );
+    }
+
+    #[test]
+    fn extract_archive_rejects_corrupt_archive_without_creating_dest_dir() {
+        let dir = TempDir::new().unwrap();
+        let bad_zip = dir.path().join("bad.zip");
+        fs::write(&bad_zip, b"not a valid zip").unwrap();
+
+        let res = finder::extract_archive(&bad_zip.to_string_lossy());
+        assert!(res.is_err());
+        assert!(!dir.path().join("bad").exists());
+    }
 }

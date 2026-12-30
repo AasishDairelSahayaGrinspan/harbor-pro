@@ -220,26 +220,26 @@ pub fn categorize_path(path: &Path, is_dir: bool) -> String {
     if !is_dir {
         if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
             match ext.to_ascii_lowercase().as_str() {
-                "dmg" | "pkg" | "iso" | "xip" => return "installers".into(),
+                "dmg" | "pkg" | "mpkg" | "iso" | "xip" | "cdr" => return "installers".into(),
                 "mp4" | "mov" | "mkv" | "avi" | "m4v" | "webm" => return "videos".into(),
-                "jpg" | "jpeg" | "png" | "heic" | "webp" | "raw" | "dng" | "tiff" => {
-                    return "photos".into()
+                "jpg" | "jpeg" | "png" | "heic" | "heif" | "webp" | "gif" | "bmp" | "svg"
+                | "raw" | "dng" | "tiff" | "tif" => return "photos".into(),
+                "zip" | "tar" | "gz" | "tgz" | "bz2" | "7z" | "rar" | "xz" => {
+                    return "archives".into()
                 }
-                "zip" | "tar" | "gz" | "7z" | "rar" | "xz" => return "archives".into(),
-                "pdf" | "doc" | "docx" | "pages" | "key" | "xls" | "xlsx" | "md" | "txt" => {
-                    return "documents".into()
-                }
+                "pdf" | "doc" | "docx" | "rtf" | "csv" | "pages" | "key" | "xls" | "xlsx"
+                | "md" | "markdown" | "txt" => return "documents".into(),
                 "mp3" | "wav" | "flac" | "m4a" | "aac" => return "audio".into(),
                 _ => {}
             }
         }
     }
-    if s.starts_with("/System")
-        || s.starts_with("/usr")
-        || s.starts_with("/bin")
-        || s.starts_with("/sbin")
-        || s.contains(".app/")
-        || s.ends_with(".app")
+    if lower.starts_with("/system")
+        || lower.starts_with("/usr")
+        || lower.starts_with("/bin")
+        || lower.starts_with("/sbin")
+        || lower.contains(".app/")
+        || lower.ends_with(".app")
     {
         return "system".into();
     }
@@ -565,8 +565,8 @@ pub fn start_scan_job(
             let current_path = counters_emit
                 .current_path
                 .lock()
-                .map(|p| p.clone())
-                .unwrap_or_default();
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if counters_emit.done.load(Ordering::Acquire) {
                 break;
             }

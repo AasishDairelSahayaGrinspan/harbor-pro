@@ -946,7 +946,10 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
         let parent = p.parent().unwrap_or_else(|| Path::new("/"));
         let protected_blocked = is_protected_path(p).is_some();
 
-        let (stem, ext) = if p.is_dir() {
+        let is_real_dir = std::fs::symlink_metadata(p)
+            .map(|m| !m.file_type().is_symlink() && m.is_dir())
+            .unwrap_or(false);
+        let (stem, ext) = if is_real_dir {
             (original_name.clone(), String::new())
         } else {
             let s = p
@@ -984,8 +987,11 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
             }
         };
 
-        let invalid_name =
-            new_name.is_empty() || new_name == "." || new_name == ".." || new_name.contains('/');
+        let invalid_name = new_name.trim().is_empty()
+            || new_name == "."
+            || new_name == ".."
+            || new_name.contains('/')
+            || new_name.contains('\0');
         let new_path = parent.join(&new_name).to_string_lossy().to_string();
         let changed = new_name != original_name;
         *target_counts.entry(new_path.to_ascii_lowercase()).or_insert(0) += 1;
@@ -999,7 +1005,7 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
             conflict: false,
             protected_blocked,
             error: if invalid_name {
-                Some("Filename cannot be empty or contain '/'".into())
+                Some("Invalid filename (empty, '.', '..', '/', or NUL)".into())
             } else if protected_blocked {
                 Some("Protected path cannot be renamed".into())
             } else {
@@ -1017,7 +1023,7 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
         // On case-insensitive macOS APFS, case-only renames (foo.txt -> FOO.txt) share the same inode and are NOT conflicts
         let exists_outside = item.changed
             && !original_set_lower.contains(&lower_new)
-            && Path::new(&item.new_path).exists();
+            && std::fs::symlink_metadata(&item.new_path).is_ok();
         if dup_target || exists_outside {
             item.conflict = true;
             item.error = Some("Destination filename conflict".into());
@@ -1394,7 +1400,23 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
 
     if matches!(
         ext.as_str(),
-        "heic" | "heif" | "tiff" | "tif" | "bmp" | "pdf" | "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi"
+        "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
+            | "gif"
+            | "heic"
+            | "heif"
+            | "tiff"
+            | "tif"
+            | "bmp"
+            | "pdf"
+            | "mp4"
+            | "mov"
+            | "m4v"
+            | "mkv"
+            | "webm"
+            | "avi"
     ) {
         if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(path, 512) {
             return Ok(FilePreviewPayload {
@@ -1579,6 +1601,9 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
     let parent = first
         .parent()
         .ok_or_else(|| anyhow!("Invalid source path: {}", sources[0]))?;
+    if let Some(reason) = is_protected_path(parent) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
     for raw in sources {
         let p = Path::new(raw);
         if let Some(reason) = is_protected_path(p) {
@@ -1774,27 +1799,35 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
         return Err(anyhow!("Unsupported archive format: {}", archive_path));
     }
 
-    // Validate archive entries before creating dest_dir or extracting
+    // Validate archive entries before creating dest_dir or extracting (fail closed)
     let listing = if is_zip {
         Command::new("unzip")
             .args(["-Z1", archive_path])
             .output()
-            .ok()
+            .map_err(|e| anyhow!("Failed to inspect zip archive: {}", e))?
     } else {
         Command::new("tar")
             .args(["-tf", archive_path])
             .output()
-            .ok()
+            .map_err(|e| anyhow!("Failed to inspect tar archive: {}", e))?
     };
-    if let Some(list_out) = listing {
-        if list_out.status.success() {
-            let members: Vec<String> = String::from_utf8_lossy(&list_out.stdout)
-                .lines()
-                .map(|l| l.to_string())
-                .collect();
-            validate_archive_member_paths(&members)?;
-        }
+    if !listing.status.success() {
+        let stderr = String::from_utf8_lossy(&listing.stderr);
+        let detail = stderr.trim();
+        return Err(anyhow!(
+            "Failed to inspect archive before extraction: {}",
+            if detail.is_empty() {
+                "invalid or corrupted archive"
+            } else {
+                detail
+            }
+        ));
     }
+    let members: Vec<String> = String::from_utf8_lossy(&listing.stdout)
+        .lines()
+        .map(|l| l.to_string())
+        .collect();
+    validate_archive_member_paths(&members)?;
 
     let suffix_len = if fname_l.ends_with(".tar.gz") || fname_l.ends_with(".tar.xz") {
         ".tar.gz".len()
