@@ -309,8 +309,10 @@ pub fn batch_rename_preview(paths: Vec<String>, rule: RenameRule) -> RenamePrevi
 }
 
 #[tauri::command]
-pub fn batch_rename_execute(paths: Vec<String>, rule: RenameRule) -> RenameResult {
-    finder::execute_batch_rename(&paths, &rule)
+pub async fn batch_rename_execute(paths: Vec<String>, rule: RenameRule) -> Result<RenameResult, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::execute_batch_rename(&paths, &rule))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -412,7 +414,7 @@ pub fn watch_directory(
     let mut watchers = state
         .fs_watchers
         .lock()
-        .map_err(|e| format!("Watcher lock poisoned: {}", e))?;
+        .unwrap_or_else(|e| e.into_inner());
     watchers.remove(&pane_id);
 
     if path.is_empty() || path.starts_with("pier://") || path.starts_with("harbor://") {

@@ -1137,7 +1137,12 @@ pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
 
 pub fn create_entry(parent_dir: &str, name: &str, is_dir: bool) -> Result<String> {
     let trimmed = name.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\0')
+    {
         return Err(anyhow!("Invalid entry name"));
     }
     let target = PathBuf::from(expand_tilde(parent_dir)).join(trimmed);
@@ -1164,7 +1169,12 @@ fn is_same_inode(a: &Path, b: &Path) -> bool {
 
 pub fn rename_item(path: &str, new_name: &str) -> Result<String> {
     let trimmed = new_name.trim();
-    if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains('/') {
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\0')
+    {
         return Err(anyhow!("Filename cannot be empty or contain '/'"));
     }
     let src = Path::new(path);
@@ -1176,8 +1186,9 @@ pub fn rename_item(path: &str, new_name: &str) -> Result<String> {
     if dest == src {
         return Ok(path.to_string());
     }
-    // Allow case-only renames on case-insensitive macOS APFS (same dev+ino)
-    if dest.exists() && !is_same_inode(src, &dest) {
+    // Allow case-only renames on case-insensitive macOS APFS (same dev+ino),
+    // while blocking overwrites of existing files or dangling symlinks.
+    if (dest.exists() || std::fs::symlink_metadata(&dest).is_ok()) && !is_same_inode(src, &dest) {
         return Err(anyhow!("An item named '{}' already exists", trimmed));
     }
     std::fs::rename(src, &dest)?;

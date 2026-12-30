@@ -1241,4 +1241,32 @@ mod tests {
         assert_eq!(page.children[0].name, "alpha.txt");
         assert_eq!(page.children[1].name, "zeta.txt");
     }
+
+    #[test]
+    fn rename_item_rejects_dangling_symlink_collision() {
+        let dir = TempDir::new().unwrap();
+        let src = dir.path().join("source.txt");
+        fs::write(&src, b"hello").unwrap();
+        let dangling = dir.path().join("target.txt");
+        std::os::unix::fs::symlink(dir.path().join("missing_target"), &dangling).unwrap();
+        assert!(!dangling.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+
+        let err = finder::rename_item(&src.to_string_lossy(), "target.txt");
+        assert!(err.is_err());
+        assert!(src.exists());
+        assert!(fs::symlink_metadata(&dangling).is_ok());
+    }
+
+    #[test]
+    fn create_and_rename_reject_null_bytes_and_slashes() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("valid.txt");
+        fs::write(&file, b"ok").unwrap();
+
+        assert!(finder::create_entry(&dir.path().to_string_lossy(), "bad\0name", false).is_err());
+        assert!(finder::create_entry(&dir.path().to_string_lossy(), "a/b", true).is_err());
+        assert!(finder::rename_item(&file.to_string_lossy(), "bad\0name.txt").is_err());
+        assert!(finder::rename_item(&file.to_string_lossy(), "../escape.txt").is_err());
+    }
 }

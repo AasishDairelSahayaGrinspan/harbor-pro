@@ -205,6 +205,7 @@ export function FinderPane({
   // Inline rename & modals (replaces broken WKWebView window.prompt!)
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const renameHandledRef = useRef(false);
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("untitled folder");
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
@@ -506,6 +507,7 @@ export function FinderPane({
         return;
       }
       if (viewMode === "list" || viewMode === "icons") {
+        renameHandledRef.current = false;
         setRenamingPath(entry.path);
         setRenameDraft(entry.name);
       } else {
@@ -517,8 +519,15 @@ export function FinderPane({
     [viewMode],
   );
 
+  const cancelInlineRename = useCallback(() => {
+    renameHandledRef.current = true;
+    setRenamingPath(null);
+  }, []);
+
   const commitInlineRename = useCallback(
     async (entry: FinderEntry) => {
+      if (renameHandledRef.current) return;
+      renameHandledRef.current = true;
       const nextName = renameDraft.trim();
       setRenamingPath(null);
       if (!nextName || nextName === entry.name) return;
@@ -612,37 +621,57 @@ export function FinderPane({
           label: `Finder (${allowed.length} item${allowed.length === 1 ? "" : "s"})`,
         });
         const history = await harborApi.getAuditHistory();
-        setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
+        setScanState({
+          auditHistory: history,
+          ...(res.succeededCount > 0 ? { lastTrashBatchId: res.batchId } : {}),
+        });
         setSelectedPaths(new Set());
         bumpFinderRefresh();
         refreshTrashInfo();
 
-        toast.success(`Moved ${res.succeededCount} item(s) to Bin`, {
-          description:
-            blockedCount > 0
-              ? `${blockedCount} protected item(s) skipped. Undo with ⌘Z.`
-              : "Undo anytime with ⌘Z.",
-          actions: [
-            {
-              label: "Undo",
-              onClick: () => {
-                void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-                  if (rr.restoredCount > 0) {
-                    toast.success(`Restored ${rr.restoredCount} item(s)`);
-                    const h = await harborApi.getAuditHistory();
-                    setScanState({ auditHistory: h, lastTrashBatchId: null });
-                    bumpFinderRefresh();
-                    refreshTrashInfo();
-                  } else if (rr.errors.length > 0) {
-                    toast.error("Couldn't restore from Bin", {
-                      description: rr.errors[0],
-                    });
-                  }
-                });
-              },
+        const firstErr = res.outcomes.find((o) => o.error)?.error;
+        if (res.failedCount > 0 && res.succeededCount === 0) {
+          toast.error(`Couldn't move ${res.failedCount} item(s) to Bin`, {
+            description: firstErr ?? undefined,
+          });
+          return;
+        }
+
+        const undoActions = [
+          {
+            label: "Undo",
+            onClick: () => {
+              void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
+                if (rr.restoredCount > 0) {
+                  toast.success(`Restored ${rr.restoredCount} item(s)`);
+                  const h = await harborApi.getAuditHistory();
+                  setScanState({ auditHistory: h, lastTrashBatchId: null });
+                  bumpFinderRefresh();
+                  refreshTrashInfo();
+                } else if (rr.errors.length > 0) {
+                  toast.error("Couldn't restore from Bin", {
+                    description: rr.errors[0],
+                  });
+                }
+              });
             },
-          ],
-        });
+          },
+        ];
+
+        if (res.failedCount > 0) {
+          toast.info(`Moved ${res.succeededCount} item(s), ${res.failedCount} failed`, {
+            description: firstErr ?? "Undo moved items anytime with ⌘Z.",
+            actions: undoActions,
+          });
+        } else {
+          toast.success(`Moved ${res.succeededCount} item(s) to Bin`, {
+            description:
+              blockedCount > 0
+                ? `${blockedCount} protected item(s) skipped. Undo with ⌘Z.`
+                : "Undo anytime with ⌘Z.",
+            actions: undoActions,
+          });
+        }
       } catch (err) {
         toast.error("Couldn't move to Bin", {
           description: err instanceof Error ? err.message : String(err),
@@ -686,7 +715,16 @@ export function FinderPane({
       const shouldMove = forceMove || finderClipboard.mode === "cut";
       try {
         if (shouldMove) {
-          const moved = await harborApi.finderMoveItems(finderClipboard.paths, path);
+          const validPaths = finderClipboard.paths.filter((p) => {
+            if (p === path || path.startsWith(`${p}/`)) return false;
+            if (parentDir(p) === path) return false;
+            return true;
+          });
+          if (validPaths.length === 0) {
+            setFinderClipboard(null);
+            return;
+          }
+          const moved = await harborApi.finderMoveItems(validPaths, path);
           setFinderClipboard(null);
           bumpFinderRefresh();
           toast.success(`Moved ${moved} item(s) here`);
@@ -722,10 +760,24 @@ export function FinderPane({
             label: `Drag to Bin (${paths.length} item${paths.length === 1 ? "" : "s"})`,
           });
           const history = await harborApi.getAuditHistory();
-          setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
+          setScanState({
+            auditHistory: history,
+            ...(res.succeededCount > 0 ? { lastTrashBatchId: res.batchId } : {}),
+          });
           bumpFinderRefresh();
           refreshTrashInfo();
-          toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+          const firstErr = res.outcomes.find((o) => o.error)?.error;
+          if (res.failedCount > 0 && res.succeededCount === 0) {
+            toast.error(`Couldn't move ${res.failedCount} item(s) to Bin`, {
+              description: firstErr ?? undefined,
+            });
+          } else if (res.failedCount > 0) {
+            toast.info(`Moved ${res.succeededCount} item(s), ${res.failedCount} failed`, {
+              description: firstErr ?? undefined,
+            });
+          } else {
+            toast.success(`Moved ${res.succeededCount} item(s) to Bin`);
+          }
         } catch (err) {
           toast.error("Couldn't move to Bin", {
             description: err instanceof Error ? err.message : String(err),
@@ -856,11 +908,16 @@ export function FinderPane({
     if (!otherPanePath || isVirtualFinderPath(otherPanePath) || selectedEntries.length === 0) {
       return;
     }
+    const validPaths = selectedEntries
+      .map((e) => e.path)
+      .filter((p) => {
+        if (p === otherPanePath || otherPanePath.startsWith(`${p}/`)) return false;
+        if (parentDir(p) === otherPanePath) return false;
+        return true;
+      });
+    if (validPaths.length === 0) return;
     try {
-      const moved = await harborApi.finderMoveItems(
-        selectedEntries.map((e) => e.path),
-        otherPanePath,
-      );
+      const moved = await harborApi.finderMoveItems(validPaths, otherPanePath);
       setSelectedPaths(new Set());
       bumpFinderRefresh();
       toast.success(`Moved ${moved} item(s) to ${displayFinderPathTitle(otherPanePath, homeDir)}`);
@@ -1934,7 +1991,7 @@ export function FinderPane({
                 renameDraft={renameDraft}
                 onRenameDraftChange={setRenameDraft}
                 onRenameCommit={(e) => void commitInlineRename(e)}
-                onRenameCancel={() => setRenamingPath(null)}
+                onRenameCancel={cancelInlineRename}
                 onSelect={handleSelect}
                 onClearSelection={() => {
                   setSelectedPaths(new Set());
@@ -1969,7 +2026,7 @@ export function FinderPane({
                 renameDraft={renameDraft}
                 onRenameDraftChange={setRenameDraft}
                 onRenameCommit={(e) => void commitInlineRename(e)}
-                onRenameCancel={() => setRenamingPath(null)}
+                onRenameCancel={cancelInlineRename}
                 onSelect={handleSelect}
                 onClearSelection={() => {
                   setSelectedPaths(new Set());

@@ -40,6 +40,12 @@ export function FinderWorkspace({
     homeDir === "~" ? "~/Downloads" : `${homeDir}/Downloads`,
   );
 
+  useEffect(() => {
+    if (homeDir !== "~" && rightPath === "~/Downloads") {
+      setRightPath(`${homeDir.replace(/\/+$/, "")}/Downloads`);
+    }
+  }, [homeDir, rightPath]);
+
   // Batch Rename Drawer state
   const [renameOpen, setRenameOpen] = useState(false);
   const [renameTargets, setRenameTargets] = useState<string[]>([]);
@@ -115,7 +121,13 @@ export function FinderWorkspace({
         toast.error(res.errors[0] ?? "Batch rename failed");
         return;
       }
-      toast.success(`Renamed ${res.renamedCount} item(s)`);
+      if (res.failedCount > 0) {
+        toast.info(`Renamed ${res.renamedCount} item(s), ${res.failedCount} failed`, {
+          description: res.errors[0] ?? undefined,
+        });
+      } else {
+        toast.success(`Renamed ${res.renamedCount} item(s)`);
+      }
       setRenameOpen(false);
       setRenameTargets([]);
       bumpFinderRefresh();
@@ -267,19 +279,40 @@ export function FinderWorkspace({
                 Enter a rename rule to preview changes.
               </div>
             ) : (
-              preview.items.map((it) => (
-                <div key={it.originalPath} className="px-3 py-2 text-caption-1-regular">
-                  <div className="truncate font-mono text-text-tertiary line-through">
-                    {it.originalName}
-                  </div>
-                  <div className="truncate font-mono font-medium text-status-lime-text">
-                    → {it.newName}
-                  </div>
-                  {it.error && (
-                    <div className="mt-0.5 text-status-rose-text">{it.error}</div>
+              <>
+                <div className="flex items-center justify-between gap-2 bg-background-secondary-default/50 px-3 py-1.5 text-caption-1-medium text-text-secondary">
+                  <span>{preview.changedCount} item(s) will be renamed</span>
+                  {preview.conflictCount > 0 && (
+                    <span className="text-status-rose-text">
+                      {preview.conflictCount} conflict(s)
+                    </span>
                   )}
                 </div>
-              ))
+                {preview.items.map((it) => {
+                  const changed = it.originalName !== it.newName;
+                  return (
+                    <div key={it.originalPath} className="px-3 py-2 text-caption-1-regular">
+                      {changed ? (
+                        <>
+                          <div className="truncate font-mono text-text-tertiary line-through">
+                            {it.originalName}
+                          </div>
+                          <div className="truncate font-mono font-medium text-status-lime-text">
+                            → {it.newName}
+                          </div>
+                        </>
+                      ) : (
+                        <div className="truncate font-mono text-text-tertiary">
+                          {it.originalName} (unchanged)
+                        </div>
+                      )}
+                      {it.error && (
+                        <div className="mt-0.5 text-status-rose-text">{it.error}</div>
+                      )}
+                    </div>
+                  );
+                })}
+              </>
             )}
           </div>
         </DrawerBody>
