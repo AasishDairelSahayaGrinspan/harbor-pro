@@ -181,13 +181,20 @@ export const useHarborStore = create<HarborState>()(
       setWorkspace: (w) => set({ workspace: w }),
       setThemeMode: (mode) => set({ themeMode: mode }),
       setHomeDir: (dir) =>
-        set((s) => ({
-          homeDir: dir,
-          homeReady: true,
-          scanTarget: s.scanTarget === "~" ? dir : s.scanTarget,
-          finderPath: s.finderPath === "~" ? dir : s.finderPath,
-          finderNavNonce: s.finderPath === "~" ? s.finderNavNonce + 1 : s.finderNavNonce,
-        })),
+        set((s) => {
+          const base = dir.replace(/\/+$/, "");
+          const expand = (p: string) =>
+            p === "~" ? dir : p.startsWith("~/") ? `${base}${p.slice(1)}` : p;
+          const nextFinderPath = expand(s.finderPath);
+          return {
+            homeDir: dir,
+            homeReady: true,
+            scanTarget: expand(s.scanTarget),
+            finderPath: nextFinderPath,
+            finderNavNonce:
+              nextFinderPath !== s.finderPath ? s.finderNavNonce + 1 : s.finderNavNonce,
+          };
+        }),
       setVolumes: (v) => set({ volumes: v }),
       setPermissions: (p) => set({ permissions: p }),
       setTrashInfo: (t) => set({ trashInfo: t }),

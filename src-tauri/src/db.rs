@@ -298,7 +298,12 @@ impl Database {
                    updated_at_ms = excluded.updated_at_ms",
             )?;
             for (path, logical, allocated) in entries.iter().take(50_000) {
-                stmt.execute(params![path, *logical as i64, *allocated as i64, now])?;
+                let norm = if path.len() > 1 {
+                    path.trim_end_matches('/')
+                } else {
+                    path.as_str()
+                };
+                stmt.execute(params![norm, *logical as i64, *allocated as i64, now])?;
             }
         }
         let total_rows: i64 =

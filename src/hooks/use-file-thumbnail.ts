@@ -28,7 +28,9 @@ function schedule<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 function setCached(key: string, value: string | null) {
-  if (thumbCache.size >= MAX_CACHE) {
+  if (thumbCache.has(key)) {
+    thumbCache.delete(key);
+  } else if (thumbCache.size >= MAX_CACHE) {
     const firstKey = thumbCache.keys().next().value;
     if (firstKey !== undefined) thumbCache.delete(firstKey);
   }
@@ -62,6 +64,7 @@ export function useFileThumbnail(
       return;
     }
 
+    setUrl(null);
     let cancelled = false;
     let promise = inflight.get(cacheKey);
     if (!promise) {

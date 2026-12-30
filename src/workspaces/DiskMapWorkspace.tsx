@@ -250,10 +250,10 @@ export function DiskMapWorkspace({
                 leadingIcon={isPaused ? RiPlayLine : RiPauseLine}
                 onClick={() => {
                   if (isPaused) {
-                    void harborApi.resumeScan(scanJobId);
+                    void harborApi.resumeScan(scanJobId).catch((err) => toast.error(String(err)));
                     setScanState({ isScanPaused: false });
                   } else {
-                    void harborApi.pauseScan(scanJobId);
+                    void harborApi.pauseScan(scanJobId).catch((err) => toast.error(String(err)));
                     setScanState({ isScanPaused: true });
                   }
                 }}
@@ -266,7 +266,7 @@ export function DiskMapWorkspace({
                 leadingIcon={RiStopLine}
                 onClick={() => {
                   void harborApi.cancelScan(scanJobId);
-                  setScanState({ isScanning: false, isScanPaused: false });
+                  setScanState({ isScanning: false, isScanPaused: false, scanJobId: null });
                 }}
               >
                 Stop
@@ -405,7 +405,9 @@ export function DiskMapWorkspace({
                             if (b.isDir && !b.isOtherBucket) {
                               onDrillDown(b.nodeId);
                             } else if (!b.isOtherBucket) {
-                              void harborApi.triggerQuickLook(b.path);
+                              void harborApi
+                                .triggerQuickLook(b.path)
+                                .catch((err) => toast.error(String(err)));
                             }
                           }}
                           style={{
@@ -498,8 +500,18 @@ export function DiskMapWorkspace({
                           size="xs"
                           leadingIcon={RiFileCopyLine}
                           onClick={() => {
-                            void navigator.clipboard?.writeText(inspectedBucket.path);
-                            toast.success("Copied path");
+                            if (!navigator.clipboard?.writeText) {
+                              toast.error("Couldn't copy path");
+                              return;
+                            }
+                            void navigator.clipboard
+                              .writeText(inspectedBucket.path)
+                              .then(() => toast.success("Copied path"))
+                              .catch((err) =>
+                                toast.error("Couldn't copy path", {
+                                  description: err instanceof Error ? err.message : String(err),
+                                }),
+                              );
                           }}
                         >
                           Copy Path
@@ -508,7 +520,11 @@ export function DiskMapWorkspace({
                           variant="ghost"
                           size="xs"
                           leadingIcon={RiEyeLine}
-                          onClick={() => void harborApi.triggerQuickLook(inspectedBucket.path)}
+                          onClick={() =>
+                            void harborApi
+                              .triggerQuickLook(inspectedBucket.path)
+                              .catch((err) => toast.error(String(err)))
+                          }
                         >
                           Quick Look
                         </Button>

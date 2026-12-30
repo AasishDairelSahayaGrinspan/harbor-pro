@@ -52,11 +52,22 @@ export function PermanentDeleteModal({
     setBusy(true);
     setErrorMsg(null);
     try {
+      const approvedPaths = new Set(summary.items.map((i) => i.path));
+      const approvedPayload = payload.filter((it) => approvedPaths.has(it.path));
+      const itemsToDelete =
+        approvedPayload.length > 0
+          ? approvedPayload
+          : summary.items.map((it) => ({
+              id: it.id,
+              path: it.path,
+              riskTier: it.riskTier,
+              sizeBytes: Math.max(it.allocatedSize, it.logicalSize),
+            }));
       const res = await harborApi.executeCleanup({
-        items: payload,
+        items: itemsToDelete,
         mode: "PermanentDelete",
         confirmToken: summary.confirmToken,
-        label: `Permanent Delete (${payload.length} items)`,
+        label: `Permanent Delete (${itemsToDelete.length} items)`,
       });
       const history = await harborApi.getAuditHistory();
       setScanState({ auditHistory: history });
@@ -114,7 +125,7 @@ export function PermanentDeleteModal({
                     <li key={item.id} className="flex items-baseline justify-between gap-2">
                       <span className="min-w-0 truncate text-text-primary">{item.name}</span>
                       <span className="shrink-0 font-mono text-text-tertiary tabular-nums">
-                        {formatBytes(item.allocatedSize || item.logicalSize)}
+                        {formatBytes(Math.max(item.allocatedSize, item.logicalSize))}
                       </span>
                     </li>
                   ))}

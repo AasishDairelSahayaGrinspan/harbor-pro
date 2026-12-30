@@ -1513,4 +1513,61 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn db_save_folder_sizes_normalizes_trailing_slashes_without_duplicates() {
+        let database = db::Database::open_in_memory().unwrap();
+        database
+            .save_folder_sizes(&[
+                ("/tmp/pier_norm/".to_string(), 100, 4096),
+                ("/tmp/pier_norm".to_string(), 250, 8192),
+            ])
+            .unwrap();
+
+        assert_eq!(
+            database.get_folder_size("/tmp/pier_norm"),
+            Some((250, 8192))
+        );
+        assert_eq!(
+            database.get_folder_size("/tmp/pier_norm/"),
+            Some((250, 8192))
+        );
+    }
+
+    #[test]
+    fn duplicate_groups_sort_deterministically_by_reclaimable_bytes_and_hash() {
+        let dir = TempDir::new().unwrap();
+        let a1 = dir.path().join("a1.bin");
+        let a2 = dir.path().join("a2.bin");
+        let b1 = dir.path().join("b1.bin");
+        let b2 = dir.path().join("b2.bin");
+        let pa = vec![b'a'; 2048];
+        let pb = vec![b'b'; 2048];
+        fs::write(&a1, &pa).unwrap();
+        fs::write(&a2, &pa).unwrap();
+        fs::write(&b1, &pb).unwrap();
+        fs::write(&b2, &pb).unwrap();
+
+        let idx = scanner::scan_directory_sync(
+            "dup-tie-sort".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let res = duplicates::find_duplicates_sync("tie-job".into(), &idx, 1024, |_| {});
+        assert_eq!(res.groups.len(), 2);
+        assert_eq!(res.groups[0].reclaimable_bytes, res.groups[1].reclaimable_bytes);
+        assert!(res.groups[0].hash <= res.groups[1].hash);
+    }
+
+    #[test]
+    fn thumbs_encode_base64_and_png_signature_validation_work() {
+        assert_eq!(thumbs::encode_base64(b"Pier"), "UGllcg==");
+        assert!(thumbs::is_valid_png_bytes(b"\x89PNG\r\n\x1a\nrest"));
+        assert!(!thumbs::is_valid_png_bytes(b"not-a-png"));
+        assert!(!thumbs::is_valid_png_bytes(b"\x89PNG"));
+    }
 }

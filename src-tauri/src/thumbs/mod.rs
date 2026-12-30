@@ -26,7 +26,7 @@ fn prune_cache_if_needed(dir: &Path) {
         {
             continue;
         }
-        if let Ok(m) = entry.metadata() {
+        if let Ok(m) = std::fs::symlink_metadata(&p) {
             if m.is_file() {
                 let sz = m.len();
                 let mt = m.modified().unwrap_or(UNIX_EPOCH);
@@ -175,12 +175,24 @@ fn generate_with_qlmanage(source: &Path, max_size: u32, out_png: &Path) -> bool 
                         .map(|e| e.eq_ignore_ascii_case("png"))
                         .unwrap_or(false)
                 {
-                    if std::fs::rename(&p, out_png).is_ok()
-                        || (std::fs::copy(&p, out_png).is_ok() && std::fs::remove_file(&p).is_ok())
+                    let valid_png = std::fs::read(&p)
+                        .map(|b| is_valid_png_bytes(&b))
+                        .unwrap_or(false);
+                    if !valid_png {
+                        continue;
+                    }
+                    if std::fs::rename(&p, out_png).is_ok() {
+                        ok = true;
+                        break;
+                    }
+                    let tmp_sib = parent.join(format!("ql_tmp_{}.png", Uuid::new_v4()));
+                    if std::fs::copy(&p, &tmp_sib).is_ok()
+                        && std::fs::rename(&tmp_sib, out_png).is_ok()
                     {
                         ok = true;
                         break;
                     }
+                    let _ = std::fs::remove_file(&tmp_sib);
                 }
             }
         }
@@ -259,6 +271,7 @@ pub fn get_file_thumbnail(path: &str, max_size: u32) -> Result<Option<String>> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(path.as_bytes());
     hasher.update(&mtime.to_le_bytes());
+    hasher.update(&meta.len().to_le_bytes());
     hasher.update(&size.to_le_bytes());
     let key = hasher.finalize().to_hex().to_string();
     let cache_png = dir.join(format!("{}.png", key));

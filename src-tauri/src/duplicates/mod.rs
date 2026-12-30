@@ -161,7 +161,7 @@ pub fn find_duplicates_sync_cancellable(
             let n = &index.nodes[id];
             let res = partial_blake3(Path::new(&n.path), n.logical_size).map(|h| (h, id));
             let done = partial_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if done == partial_total || done % PROGRESS_STEP == 0 {
+            if !cancelled() && (done == partial_total || done % PROGRESS_STEP == 0) {
                 on_progress(DuplicateProgressEvent {
                     job_id: job_id.clone(),
                     stage: DuplicateStage::PartialBlake3,
@@ -216,7 +216,7 @@ pub fn find_duplicates_sync_cancellable(
             let n = &index.nodes[id];
             let res = full_blake3(Path::new(&n.path)).map(|h| (h, id));
             let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
-            if done == full_total || done % PROGRESS_STEP == 0 {
+            if !cancelled() && (done == full_total || done % PROGRESS_STEP == 0) {
                 on_progress(DuplicateProgressEvent {
                     job_id: job_id.clone(),
                     stage: DuplicateStage::FullBlake3,
@@ -287,7 +287,11 @@ pub fn find_duplicates_sync_cancellable(
         });
     }
 
-    groups.sort_by(|a, b| b.reclaimable_bytes.cmp(&a.reclaimable_bytes));
+    groups.sort_by(|a, b| {
+        b.reclaimable_bytes
+            .cmp(&a.reclaimable_bytes)
+            .then_with(|| a.hash.cmp(&b.hash))
+    });
     let total_duplicate_files: usize = groups.iter().map(|g| g.files.len()).sum();
     let total_reclaimable_bytes: u64 = groups.iter().map(|g| g.reclaimable_bytes).sum();
 
@@ -340,6 +344,9 @@ pub fn start_duplicate_scan_job(
         let was_cancelled = cancel_flag.load(Ordering::Relaxed);
         dup_cancels.remove(&jid);
         if !was_cancelled {
+            if dup_results.len() >= 4 {
+                dup_results.clear();
+            }
             dup_results.insert(jid, res.clone());
         }
         let _ = app.emit("duplicates:complete", res);
