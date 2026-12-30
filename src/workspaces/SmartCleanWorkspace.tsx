@@ -17,7 +17,7 @@ import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { Input } from "@/components/base/input/input";
 import { SearchField } from "@/components/base/search-field/search-field";
-import { Select, SelectItem } from "@/components/base/select/select";
+import ClothSelect from "@/components/pinui/ClothSelect";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -595,17 +595,18 @@ export function SmartCleanWorkspace({
                         value={rulePattern}
                         onChange={setRulePattern}
                       />
-                      <Select
+                      <ClothSelect
                         label="Tier"
                         size="sm"
                         selectedKey={ruleTier}
+                        options={[
+                          { id: "safe", label: "Safe" },
+                          { id: "review", label: "Review" },
+                        ]}
                         onSelectionChange={(k) => {
                           if (k === "safe" || k === "review") setRuleTier(k);
                         }}
-                      >
-                        <SelectItem id="safe">Safe</SelectItem>
-                        <SelectItem id="review">Review</SelectItem>
-                      </Select>
+                      />
                       <Input
                         label="Min age (days)"
                         type="number"

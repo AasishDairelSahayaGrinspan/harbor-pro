@@ -13,7 +13,7 @@ import { Chip } from "@/components/base/badges/chip";
 import { Checkbox } from "@/components/base/checkbox/checkbox";
 import { ProgressBar } from "@/components/base/progress/progress";
 import { SearchField } from "@/components/base/search-field/search-field";
-import { Select, SelectItem } from "@/components/base/select/select";
+import ClothSelect from "@/components/pinui/ClothSelect";
 import {
   SegmentedControl,
   SegmentedControlItem,
@@ -290,7 +290,7 @@ export function DuplicatesWorkspace({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky Header outside scroll container */}
-      <div className="shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-title-3-semibold text-text-primary">Duplicate Finder</h2>
@@ -310,21 +310,17 @@ export function DuplicatesWorkspace({
                 />
               </div>
             )}
-            <Select
+            <ClothSelect
               aria-label="Minimum file size"
               size="sm"
+              align="end"
               className="w-32"
               selectedKey={minSizeMb}
+              options={MIN_SIZE_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}
               onSelectionChange={(k) => {
-                if (k != null) setMinSizeMb(String(k));
+                setMinSizeMb(k);
               }}
-            >
-              {MIN_SIZE_OPTIONS.map((opt) => (
-                <SelectItem key={opt.id} id={opt.id}>
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </Select>
+            />
             {isScanning && (
               <Button
                 variant="danger"

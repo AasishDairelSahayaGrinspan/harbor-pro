@@ -20,7 +20,7 @@ import { Button } from "@/components/base/buttons/button";
 import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { Chip } from "@/components/base/badges/chip";
 import { Meter } from "@/components/base/meter/meter";
-import { Select, SelectItem } from "@/components/base/select/select";
+import ClothSelect from "@/components/pinui/ClothSelect";
 import { toast } from "@/components/base/toast/toast";
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
@@ -229,7 +229,7 @@ export function DiskMapWorkspace({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky Workspace Toolbar outside scroll region */}
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-separator-border px-6 py-4">
         <div>
           <h2 className="text-title-3-semibold text-text-primary">Storage overview</h2>
           <p className="text-body-2-regular text-text-secondary">
@@ -238,21 +238,17 @@ export function DiskMapWorkspace({
         </div>
 
         <div className="flex items-center gap-2">
-          <Select
+          <ClothSelect
             aria-label="Scan target"
             size="sm"
+            align="end"
             className="w-56"
             selectedKey={scanTarget}
+            options={targetOptions.map((opt) => ({ id: opt.id, label: opt.label }))}
             onSelectionChange={(key) => {
-              if (key != null) setScanTarget(String(key));
+              setScanTarget(key);
             }}
-          >
-            {targetOptions.map((opt) => (
-              <SelectItem key={opt.id} id={opt.id} textValue={opt.label}>
-                <span className="truncate">{opt.label}</span>
-              </SelectItem>
-            ))}
-          </Select>
+          />
 
           {treemap && treemap.reclaimableSafeBytes > 0 && !isScanning && (
             <Button

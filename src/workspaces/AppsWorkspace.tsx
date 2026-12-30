@@ -16,7 +16,7 @@ import {
   SegmentedControl,
   SegmentedControlItem,
 } from "@/components/base/segmented-control/segmented-control";
-import { Select, SelectItem } from "@/components/base/select/select";
+import ClothSelect from "@/components/pinui/ClothSelect";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
@@ -163,7 +163,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky header outside scroll region */}
-      <div className="shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-title-3-semibold text-text-primary">App Manager</h2>
@@ -195,21 +195,23 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                 placeholder="Search apps…"
               />
             </div>
-            <Select
+            <ClothSelect
               aria-label="Sort apps"
               size="sm"
+              align="end"
               className="w-36"
               selectedKey={sortBy}
+              options={[
+                { id: "total", label: "Total Size" },
+                { id: "app", label: "App Size" },
+                { id: "leftovers", label: "Leftovers Size" },
+                { id: "name", label: "Name" },
+                { id: "modified", label: "Date Modified" },
+              ]}
               onSelectionChange={(k) => {
-                if (k != null) setSortBy(String(k) as AppSort);
+                setSortBy(k as AppSort);
               }}
-            >
-              <SelectItem id="total">Total Size</SelectItem>
-              <SelectItem id="app">App Size</SelectItem>
-              <SelectItem id="leftovers">Leftovers Size</SelectItem>
-              <SelectItem id="name">Name</SelectItem>
-              <SelectItem id="modified">Date Modified</SelectItem>
-            </Select>
+            />
             <Button
               variant="secondary"
               size="small"
