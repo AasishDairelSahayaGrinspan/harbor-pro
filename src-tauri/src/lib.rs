@@ -1978,4 +1978,117 @@ mod tests {
         assert_eq!(res.failed_count, 0);
         assert!(!sub.exists());
     }
+
+    #[test]
+    fn cleaner_container_guard_allows_home_and_finder_copy_blocks_protected_dest_and_sort_ties() {
+        if let Some(home) = dirs::home_dir() {
+            assert!(cleaner::is_protected_path(&home).is_some());
+            assert!(cleaner::is_protected_container_dir(&home).is_none());
+        }
+        assert!(cleaner::is_protected_container_dir(Path::new("/System")).is_some());
+        assert!(cleaner::is_protected_container_dir(Path::new("/Library")).is_some());
+
+        let dir = TempDir::new().unwrap();
+        let zeta = dir.path().join("zeta.txt");
+        let alpha = dir.path().join("alpha.txt");
+        fs::write(&zeta, b"12345").unwrap();
+        fs::write(&alpha, b"12345").unwrap();
+
+        let resp = finder::list_directory(
+            models::FinderListRequest {
+                path: dir.path().to_string_lossy().to_string(),
+                scan_id: None,
+                query: None,
+                tag_color: None,
+                include_hidden: false,
+                recursive: Some(false),
+                sort_by: Some(models::SortField::Size),
+                sort_asc: Some(false),
+                offset: None,
+                limit: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resp.entries.len(), 2);
+        assert_eq!(resp.entries[0].name, "alpha.txt");
+        assert_eq!(resp.entries[1].name, "zeta.txt");
+
+        let fake_zip_dir = dir.path().join("fake.zip");
+        fs::create_dir(&fake_zip_dir).unwrap();
+        assert!(finder::extract_archive(&fake_zip_dir.to_string_lossy()).is_err());
+
+        let note = dir.path().join("note.txt");
+        fs::write(&note, b"hi").unwrap();
+        let cp_err = finder::copy_items(&[note.to_string_lossy().to_string()], "/System");
+        assert!(cp_err.is_err());
+        assert!(cp_err.unwrap_err().to_string().contains("Protected"));
+    }
+
+    #[test]
+    fn natural_query_dedupes_terms_and_max_size_skips_unestimated_dirs() {
+        let dup = finder::parse_natural_query("report report");
+        assert_eq!(dup.text_terms, vec!["report".to_string()]);
+        let txt_chips: Vec<_> = dup.chips.iter().filter(|c| c.id == "txt-report").collect();
+        assert_eq!(txt_chips.len(), 1);
+
+        assert!(finder::parse_natural_query("docs").extensions.contains(&"csv".to_string()));
+        assert!(finder::parse_natural_query("installers").extensions.contains(&"cdr".to_string()));
+        assert!(finder::parse_natural_query("images").extensions.contains(&"tif".to_string()));
+        assert_eq!(finder::kind_label(false, false, "aac"), "Audio");
+
+        let dir = TempDir::new().unwrap();
+        let unscanned = dir.path().join("unscanned_dir");
+        fs::create_dir(&unscanned).unwrap();
+        fs::write(unscanned.join("nested.bin"), vec![b'x'; 1024]).unwrap();
+        fs::write(dir.path().join("tiny.txt"), vec![b'a'; 128]).unwrap();
+
+        let resp = finder::list_directory(
+            models::FinderListRequest {
+                path: dir.path().to_string_lossy().to_string(),
+                scan_id: None,
+                query: Some("under 10 kb".into()),
+                tag_color: None,
+                include_hidden: false,
+                recursive: Some(false),
+                sort_by: None,
+                sort_asc: None,
+                offset: None,
+                limit: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+        assert_eq!(resp.entries.len(), 1);
+        assert_eq!(resp.entries[0].name, "tiny.txt");
+    }
+
+    #[test]
+    fn scanner_rejects_regular_file_root_and_handles_nan_min_percent() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("single.txt");
+        fs::write(&file, b"hello world").unwrap();
+        assert!(scanner::scan_directory_sync(
+            "bad-root".into(),
+            file,
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .is_err());
+
+        fs::write(dir.path().join("second.txt"), vec![b'b'; 2048]).unwrap();
+        let idx = scanner::scan_directory_sync(
+            "nan-test".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+        let payload = scanner::get_treemap_buckets(&idx, 0, 2, f64::NAN).unwrap();
+        assert!(!payload.buckets.is_empty());
+    }
 }

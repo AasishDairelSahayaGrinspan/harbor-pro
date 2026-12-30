@@ -211,9 +211,11 @@ export function FinderPane({
   const [newFolderOpen, setNewFolderOpen] = useState(false);
   const [newFolderName, setNewFolderName] = useState("untitled folder");
   const [newFolderError, setNewFolderError] = useState<string | null>(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
   const [modalRenameEntry, setModalRenameEntry] = useState<FinderEntry | null>(null);
   const [modalRenameValue, setModalRenameValue] = useState("");
   const [modalRenameError, setModalRenameError] = useState<string | null>(null);
+  const [modalRenaming, setModalRenaming] = useState(false);
   const [goToOpen, setGoToOpen] = useState(false);
   const [goToValue, setGoToValue] = useState("");
   const [emptyBinOpen, setEmptyBinOpen] = useState(false);
@@ -330,7 +332,7 @@ export function FinderPane({
   const canGoForward = activeTab.index < activeTab.entries.length - 1;
   const isVirtual = isVirtualFinderPath(path);
   const isTrash = isTrashFinderPath(path);
-  const inBin = isTrash || path.includes("/.Trash/");
+  const inBin = isTrash || path.endsWith("/.Trash") || path.includes("/.Trash/");
   const canGoUp = !isVirtual && path !== "/" && path !== "~";
 
   const goBack = useCallback(() => {
@@ -455,7 +457,8 @@ export function FinderPane({
   const selectedBytes = useMemo(
     () =>
       selectedEntries.reduce(
-        (sum, e) => sum + (e.isDir && e.sizeIsEstimated ? 0 : e.allocatedSize || e.size),
+        (sum, e) =>
+          sum + (e.isDir && e.sizeIsEstimated ? 0 : Math.max(e.allocatedSize, e.size)),
         0,
       ),
     [selectedEntries],
@@ -554,7 +557,7 @@ export function FinderPane({
   );
 
   const commitModalRename = useCallback(async () => {
-    if (!modalRenameEntry) return;
+    if (!modalRenameEntry || modalRenaming) return;
     const nextName = modalRenameValue.trim();
     if (!nextName) {
       setModalRenameError("Enter a filename.");
@@ -564,6 +567,7 @@ export function FinderPane({
       setModalRenameEntry(null);
       return;
     }
+    setModalRenaming(true);
     try {
       const nextPath = await harborApi.finderRenameItem(modalRenameEntry.path, nextName);
       setModalRenameEntry(null);
@@ -573,12 +577,15 @@ export function FinderPane({
       toast.success(`Renamed to "${nextName}"`);
     } catch (err) {
       setModalRenameError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setModalRenaming(false);
     }
-  }, [bumpFinderRefresh, modalRenameEntry, modalRenameValue]);
+  }, [bumpFinderRefresh, modalRenameEntry, modalRenameValue, modalRenaming]);
 
   const handleCreateNewFolder = useCallback(async () => {
-    if (isVirtual) {
-      setNewFolderError("Choose a real folder to create a new subfolder.");
+    if (creatingFolder) return;
+    if (isVirtual || inBin) {
+      setNewFolderError("Choose a real folder outside Bin to create a new subfolder.");
       return;
     }
     const name = newFolderName.trim();
@@ -586,6 +593,7 @@ export function FinderPane({
       setNewFolderError("Folder name cannot be empty.");
       return;
     }
+    setCreatingFolder(true);
     try {
       const created = await harborApi.finderCreateEntry(path, name, true);
       setNewFolderOpen(false);
@@ -597,8 +605,10 @@ export function FinderPane({
       toast.success(`Created "${name}"`);
     } catch (err) {
       setNewFolderError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setCreatingFolder(false);
     }
-  }, [bumpFinderRefresh, isVirtual, newFolderName, path]);
+  }, [bumpFinderRefresh, creatingFolder, inBin, isVirtual, newFolderName, path]);
 
   const refreshTrashInfo = useCallback(() => {
     void harborApi
@@ -629,7 +639,7 @@ export function FinderPane({
             id: e.path,
             path: e.path,
             riskTier: e.riskTier,
-            sizeBytes: e.allocatedSize || e.size,
+            sizeBytes: Math.max(e.allocatedSize, e.size),
           })),
           mode: "MoveToTrash",
           label: `Finder (${allowed.length} item${allowed.length === 1 ? "" : "s"})`,
@@ -745,7 +755,7 @@ export function FinderPane({
 
   const handlePasteEntries = useCallback(
     async (forceMove = false) => {
-      if (isVirtual || !finderClipboard || finderClipboard.paths.length === 0) return;
+      if (isVirtual || inBin || !finderClipboard || finderClipboard.paths.length === 0) return;
       const shouldMove = forceMove || finderClipboard.mode === "cut";
       try {
         if (shouldMove) {
@@ -775,7 +785,7 @@ export function FinderPane({
         });
       }
     },
-    [bumpFinderRefresh, finderClipboard, isVirtual, path, setFinderClipboard],
+    [bumpFinderRefresh, finderClipboard, inBin, isVirtual, path, setFinderClipboard],
   );
 
   const handleDropOnTarget = useCallback(
@@ -903,10 +913,14 @@ export function FinderPane({
       if (targets.length === 0) return;
       try {
         const res = await harborApi.putBackTrashItems(targets.map((e) => e.path));
-        if (res.restoredCount > 0) {
+        if (res.restoredCount > 0 && res.errors.length > 0) {
+          toast.info(
+            `Put back ${res.restoredCount} item(s), ${res.errors.length} failed`,
+            { description: res.errors[0] },
+          );
+        } else if (res.restoredCount > 0) {
           toast.success(`Put back ${res.restoredCount} item(s)`);
-        }
-        if (res.errors.length > 0) {
+        } else if (res.errors.length > 0) {
           toast.error("Some items couldn't be restored", {
             description: res.errors[0],
           });
@@ -914,13 +928,17 @@ export function FinderPane({
         setSelectedPaths(new Set());
         bumpFinderRefresh();
         refreshTrashInfo();
+        void harborApi
+          .getAuditHistory()
+          .then((h) => setScanState({ auditHistory: h }))
+          .catch(() => {});
       } catch (err) {
         toast.error("Couldn't put back items", {
           description: err instanceof Error ? err.message : String(err),
         });
       }
     },
-    [bumpFinderRefresh, refreshTrashInfo],
+    [bumpFinderRefresh, refreshTrashInfo, setScanState],
   );
 
   const handleEmptyBin = useCallback(async () => {
@@ -1051,6 +1069,9 @@ export function FinderPane({
     } else if (raw.startsWith("~/")) {
       resolved = `${homeDir.replace(/\/+$/, "")}${raw.slice(1)}`;
     }
+    if (resolved.length > 1 && !isVirtualFinderPath(resolved)) {
+      resolved = resolved.replace(/\/+$/, "") || "/";
+    }
     setGoToOpen(false);
     setGoToValue("");
     navigateTo(resolved);
@@ -1060,7 +1081,11 @@ export function FinderPane({
     () => ({
       onOpen: (entry) => {
         if (entry.isDir && !isAppBundleEntry(entry)) navigateTo(entry.path);
-        else if (isDiskImageExt(entry.extension)) void handleMountImage(entry);
+        else if (inBin) {
+          toast.info("Item is in Bin", {
+            description: "Put items back before opening or mounting them.",
+          });
+        } else if (isDiskImageExt(entry.extension)) void handleMountImage(entry);
         else void harborApi.openWithDefault(entry.path).catch((err) => toast.error(String(err)));
       },
       onShowPackageContents: (entry) => {
@@ -1240,7 +1265,7 @@ export function FinderPane({
           handleCopyEntries(selectedEntries);
           return;
         }
-        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual) {
+        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual && !inBin) {
           e.preventDefault();
           void handlePasteEntries(false);
           return;
@@ -1275,7 +1300,7 @@ export function FinderPane({
         if (e.key.toLowerCase() === "o") { e.preventDefault(); navigateTo(homeJoin("Documents")); return; }
         if (e.key.toLowerCase() === "a") { e.preventDefault(); navigateTo("/Applications"); return; }
         if (e.key.toLowerCase() === "h") { e.preventDefault(); navigateTo(homeDir); return; }
-        if (e.key.toLowerCase() === "n" && !isVirtual) {
+        if (e.key.toLowerCase() === "n" && !isVirtual && !inBin) {
           e.preventDefault();
           setNewFolderName("untitled folder");
           setNewFolderError(null);
@@ -1311,7 +1336,7 @@ export function FinderPane({
           itemActions.onCopyPath(activeEntry);
           return;
         }
-        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual) {
+        if (e.key.toLowerCase() === "v" && finderClipboard && !isVirtual && !inBin) {
           e.preventDefault();
           void handlePasteEntries(true);
           return;
@@ -1541,7 +1566,7 @@ export function FinderPane({
             </Button>
           )}
 
-          {isTrash && selectedEntries.length > 0 && (
+          {inBin && selectedEntries.length > 0 && (
             <Button
               size="xs"
               variant="secondary"
@@ -1703,7 +1728,7 @@ export function FinderPane({
                   <span className="flex-1 text-start">Go to Folder…</span>
                   <span className="text-caption-1-regular text-text-tertiary">⇧⌘G</span>
                 </DropdownItem>
-                {!isVirtual && (
+                {!isVirtual && !inBin && (
                   <DropdownItem
                     onSelect={() => {
                       setActionMenuOpen(false);
@@ -1717,7 +1742,7 @@ export function FinderPane({
                     <span className="text-caption-1-regular text-text-tertiary">⇧⌘N</span>
                   </DropdownItem>
                 )}
-                {!isVirtual && finderClipboard && finderClipboard.paths.length > 0 && (
+                {!isVirtual && !inBin && finderClipboard && finderClipboard.paths.length > 0 && (
                   <>
                     <DropdownItem
                       onSelect={() => {
@@ -2039,7 +2064,7 @@ export function FinderPane({
       {/* Active Finder View Canvas with smooth view-mode & preview transitions */}
       <div
         onDragOver={(e) => {
-          if (isVirtual || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+          if (isVirtual || inBin || !e.dataTransfer.types.includes(DRAG_MIME)) return;
           e.preventDefault();
           e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
           setPaneDropActive(true);
@@ -2050,7 +2075,7 @@ export function FinderPane({
         onDrop={(e) => {
           setPaneDropActive(false);
           const paths = readDraggedPaths(e.dataTransfer);
-          if (!isVirtual && paths.length > 0) {
+          if (!isVirtual && !inBin && paths.length > 0) {
             e.preventDefault();
             void handleDropOnTarget(paths, path, e.altKey);
           }
@@ -2087,7 +2112,7 @@ export function FinderPane({
                 }}
                 onDoubleClick={itemActions.onOpen}
                 onDropOnFolder={handleDropOnTarget}
-                inTrash={isTrash}
+                inTrash={inBin}
                 actions={itemActions}
                 sortBy={sortBy}
                 sortAsc={sortAsc}
@@ -2122,7 +2147,7 @@ export function FinderPane({
                 }}
                 onDoubleClick={itemActions.onOpen}
                 onDropOnFolder={handleDropOnTarget}
-                inTrash={isTrash}
+                inTrash={inBin}
                 actions={itemActions}
                 iconSize={iconSize}
               />
@@ -2150,7 +2175,7 @@ export function FinderPane({
                 selectedCount={selectedEntries.length}
                 selectedBytes={selectedBytes}
                 actions={itemActions}
-                inTrash={isTrash}
+                inTrash={inBin}
                 onSelectSingle={(entry) => {
                   onFocusPane();
                   setColumnSelectedEntry(entry);
@@ -2181,7 +2206,7 @@ export function FinderPane({
                 onSelect={handleSelect}
                 onDoubleClick={itemActions.onOpen}
                 onDropOnFolder={handleDropOnTarget}
-                inTrash={isTrash}
+                inTrash={inBin}
                 actions={itemActions}
               />
             </motion.div>
@@ -2350,8 +2375,11 @@ export function FinderPane({
       {/* New Folder Modal (replaces unsupported WKWebView window.prompt) */}
       <Modal
         isOpen={newFolderOpen}
-        onOpenChange={setNewFolderOpen}
+        onOpenChange={(open) => {
+          if (!open && !creatingFolder) setNewFolderOpen(false);
+        }}
         size="sm"
+        isDismissable={!creatingFolder}
       >
         <ModalHeader
           title="New Folder"
@@ -2367,18 +2395,26 @@ export function FinderPane({
               setNewFolderError(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void handleCreateNewFolder();
+              if (e.key === "Enter" && !creatingFolder) void handleCreateNewFolder();
             }}
             isInvalid={!!newFolderError}
             errorMessage={newFolderError ?? undefined}
           />
         </ModalBody>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setNewFolderOpen(false)}>
+          <Button
+            variant="secondary"
+            disabled={creatingFolder}
+            onClick={() => setNewFolderOpen(false)}
+          >
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => void handleCreateNewFolder()}>
-            Create
+          <Button
+            variant="primary"
+            disabled={creatingFolder}
+            onClick={() => void handleCreateNewFolder()}
+          >
+            {creatingFolder ? "Creating…" : "Create"}
           </Button>
         </ModalFooter>
       </Modal>
@@ -2387,9 +2423,10 @@ export function FinderPane({
       <Modal
         isOpen={!!modalRenameEntry}
         onOpenChange={(open) => {
-          if (!open) setModalRenameEntry(null);
+          if (!open && !modalRenaming) setModalRenameEntry(null);
         }}
         size="sm"
+        isDismissable={!modalRenaming}
       >
         <ModalHeader
           title="Rename Item"
@@ -2405,18 +2442,26 @@ export function FinderPane({
               setModalRenameError(null);
             }}
             onKeyDown={(e) => {
-              if (e.key === "Enter") void commitModalRename();
+              if (e.key === "Enter" && !modalRenaming) void commitModalRename();
             }}
             isInvalid={!!modalRenameError}
             errorMessage={modalRenameError ?? undefined}
           />
         </ModalBody>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setModalRenameEntry(null)}>
+          <Button
+            variant="secondary"
+            disabled={modalRenaming}
+            onClick={() => setModalRenameEntry(null)}
+          >
             Cancel
           </Button>
-          <Button variant="primary" onClick={() => void commitModalRename()}>
-            Rename
+          <Button
+            variant="primary"
+            disabled={modalRenaming}
+            onClick={() => void commitModalRename()}
+          >
+            {modalRenaming ? "Renaming…" : "Rename"}
           </Button>
         </ModalFooter>
       </Modal>

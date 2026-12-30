@@ -113,6 +113,43 @@ pub fn is_protected_path(path: &Path) -> Option<String> {
     None
 }
 
+fn is_home_root(path: &Path) -> bool {
+    let Some(home_l) = home_dir_lower() else {
+        return false;
+    };
+    if home_l == "/" {
+        return false;
+    }
+    let norm = |p: &Path| {
+        let raw = p.to_string_lossy();
+        let trimmed = if raw.len() > 1 {
+            raw.trim_end_matches('/')
+        } else {
+            raw.as_ref()
+        };
+        trimmed.to_ascii_lowercase()
+    };
+    if norm(path) == home_l {
+        return true;
+    }
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        if norm(&canon) == home_l {
+            return true;
+        }
+    }
+    false
+}
+
+/// Checks whether a directory is protected as a destination/parent container.
+/// Allows the user's home directory root (`~`) to contain files/folders while
+/// keeping `is_protected_path` blocking direct deletion, rename, or move of `~`.
+pub fn is_protected_container_dir(dir: &Path) -> Option<String> {
+    if is_home_root(dir) {
+        return None;
+    }
+    is_protected_path(dir)
+}
+
 fn classify_non_protected_risk(path: &Path, is_dir: bool, size_bytes: u64) -> (RiskTier, Option<String>) {
     let s = path.to_string_lossy();
     let lower = s.to_ascii_lowercase();

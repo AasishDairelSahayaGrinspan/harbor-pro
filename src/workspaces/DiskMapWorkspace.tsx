@@ -123,7 +123,7 @@ export function DiskMapWorkspace({
 
   useEffect(() => {
     setInspectedBucket(null);
-  }, [treemap?.root.id]);
+  }, [treemap?.scanId, treemap?.root.id]);
 
   const bootVolumeName =
     volumes.find((v) => v.isSystem)?.name || volumes[0]?.name || "Macintosh HD";
@@ -287,7 +287,7 @@ export function DiskMapWorkspace({
                 size="small"
                 leadingIcon={RiStopLine}
                 onClick={() => {
-                  void harborApi.cancelScan(scanJobId);
+                  void harborApi.cancelScan(scanJobId).catch(() => {});
                   setScanState({ isScanning: false, isScanPaused: false, scanJobId: null });
                 }}
               >
@@ -401,7 +401,7 @@ export function DiskMapWorkspace({
               <AnimatePresence mode="wait" initial={false}>
                 {rects.length > 0 ? (
                   <motion.div
-                    key={treemap?.root.id ?? "root"}
+                    key={`${treemap?.scanId ?? "none"}-${treemap?.root.id ?? "root"}`}
                     initial={{ opacity: 0, scale: 0.96 }}
                     animate={{ opacity: 1, scale: 1 }}
                     exit={{ opacity: 0, scale: 1.03 }}

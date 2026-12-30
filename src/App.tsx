@@ -203,6 +203,8 @@ export default function App() {
   }, [setTrashInfo]);
 
   const lastHydratedRulesSigRef = useRef<string | null>(null);
+  const ejectingMountsRef = useRef<Set<string>>(new Set());
+  const restoringUndoRef = useRef(false);
 
   const hydrateFromScan = useCallback(
     async (scanId: string) => {
@@ -295,7 +297,7 @@ export default function App() {
     const unlisteners: Array<() => void> = [];
 
     const init = async () => {
-      const [home, vols, perms, audit, trash] = await Promise.all([
+      const [homeRes, volsRes, permsRes, auditRes, trashRes] = await Promise.allSettled([
         harborApi.getHomeDir(),
         harborApi.getDiskVolumes(),
         harborApi.checkFullDiskAccess(),
@@ -303,11 +305,11 @@ export default function App() {
         harborApi.getTrashInfo(),
       ]);
       if (!active) return;
-      setHomeDir(home);
-      setVolumes(vols);
-      setPermissions(perms);
-      setTrashInfo(trash);
-      setScanState({ auditHistory: audit });
+      if (homeRes.status === "fulfilled") setHomeDir(homeRes.value);
+      if (volsRes.status === "fulfilled") setVolumes(volsRes.value);
+      if (permsRes.status === "fulfilled") setPermissions(permsRes.value);
+      if (trashRes.status === "fulfilled") setTrashInfo(trashRes.value);
+      if (auditRes.status === "fulfilled") setScanState({ auditHistory: auditRes.value });
 
       const un1 = await harborApi.onScanProgress((ev) => {
         const cur = useHarborStore.getState();
@@ -388,6 +390,8 @@ export default function App() {
 
   const handleEjectVolume = useCallback(
     async (vol: VolumeInfo, force = false) => {
+      if (ejectingMountsRef.current.has(vol.mountPoint)) return;
+      ejectingMountsRef.current.add(vol.mountPoint);
       try {
         await harborApi.unmountVolume(vol.mountPoint, force);
         const curPath = useHarborStore.getState().finderPath;
@@ -414,6 +418,8 @@ export default function App() {
         } else {
           toast.error(`Couldn't force eject ${vol.name}`, { description: msg });
         }
+      } finally {
+        ejectingMountsRef.current.delete(vol.mountPoint);
       }
     },
     [bumpFinderRefresh, homeDir, navigateFinder, refreshVolumes],
@@ -425,6 +431,10 @@ export default function App() {
       if (!isTauriRuntime()) {
         toast.info("Open the Pier desktop app to scan local disks.");
         return;
+      }
+      const prevJobId = useHarborStore.getState().scanJobId;
+      if (prevJobId) {
+        void harborApi.cancelScan(prevJobId).catch(() => {});
       }
       setScanState({ isScanning: true, isScanPaused: false, scanJobId: null, scanTarget: dest });
       try {
@@ -485,14 +495,23 @@ export default function App() {
         e.key.toLowerCase() === "z" &&
         !typing &&
         !modalOpen &&
-        lastTrashBatchId
+        lastTrashBatchId &&
+        !restoringUndoRef.current
       ) {
         e.preventDefault();
+        restoringUndoRef.current = true;
         void harborApi
           .restoreFromTrash(lastTrashBatchId)
           .then(async (res) => {
             if (res.restoredCount > 0) {
-              toast.success(`Restored ${res.restoredCount} item(s) from Bin`);
+              if (res.errors.length > 0) {
+                toast.info(
+                  `Restored ${res.restoredCount} item(s), ${res.errors.length} failed`,
+                  { description: res.errors[0] },
+                );
+              } else {
+                toast.success(`Restored ${res.restoredCount} item(s) from Bin`);
+              }
               const [h, vols, trash] = await Promise.all([
                 harborApi.getAuditHistory(),
                 harborApi.getDiskVolumes(),
@@ -506,7 +525,10 @@ export default function App() {
               toast.error("Couldn't restore from Bin", { description: res.errors[0] });
             }
           })
-          .catch((err) => toast.error(String(err)));
+          .catch((err) => toast.error(String(err)))
+          .finally(() => {
+            restoringUndoRef.current = false;
+          });
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -698,6 +720,8 @@ export default function App() {
                       if (!isDropAllowed) return;
                       if (e.dataTransfer.types.includes("application/x-pier-paths")) {
                         e.preventDefault();
+                        e.dataTransfer.dropEffect =
+                          fav.id === "bin" ? "move" : e.altKey ? "copy" : "move";
                         setDropTargetId(fav.id);
                       }
                     }}
@@ -955,10 +979,13 @@ export default function App() {
                     size="xs"
                     variant="ghost"
                     onClick={() => {
-                      void harborApi.checkFullDiskAccess().then((s) => {
-                        setPermissions(s);
-                        if (s.fullDiskAccess) toast.success("Full Disk Access active");
-                      });
+                      void harborApi
+                        .checkFullDiskAccess()
+                        .then((s) => {
+                          setPermissions(s);
+                          if (s.fullDiskAccess) toast.success("Full Disk Access active");
+                        })
+                        .catch((err) => toast.error(String(err)));
                     }}
                   >
                     Recheck
@@ -1134,6 +1161,7 @@ export default function App() {
         <PermanentDeleteModal
           onExecuted={() => {
             bumpFinderRefresh();
+            void refreshVolumes();
             void refreshTrashInfo();
             if (activeScanId) void hydrateFromScan(activeScanId);
           }}
@@ -1146,9 +1174,12 @@ export default function App() {
             void refreshVolumes();
             void refreshTrashInfo();
             if (auditBatchId) {
-              void harborApi.getAuditHistory().then((h) => {
-                setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
-              });
+              void harborApi
+                .getAuditHistory()
+                .then((h) => {
+                  setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
+                })
+                .catch(() => {});
             }
             if (activeScanId) void hydrateFromScan(activeScanId);
           }}
@@ -1165,12 +1196,15 @@ export default function App() {
             setAppsRefreshNonce((n) => n + 1);
             void refreshVolumes();
             void refreshTrashInfo();
-            void harborApi.getAuditHistory().then((h) => {
-              setScanState({
-                auditHistory: h,
-                ...(batchId ? { lastTrashBatchId: batchId } : {}),
-              });
-            });
+            void harborApi
+              .getAuditHistory()
+              .then((h) => {
+                setScanState({
+                  auditHistory: h,
+                  ...(batchId ? { lastTrashBatchId: batchId } : {}),
+                });
+              })
+              .catch(() => {});
             if (activeScanId) void hydrateFromScan(activeScanId);
           }}
         />

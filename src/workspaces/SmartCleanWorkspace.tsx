@@ -67,6 +67,7 @@ export function SmartCleanWorkspace({
   const [tab, setTab] = useState<CleanTab>("safe");
   const [filterQuery, setFilterQuery] = useState("");
   const [executing, setExecuting] = useState(false);
+  const [restoringBatchId, setRestoringBatchId] = useState<string | null>(null);
   const [shakenId, setShakenId] = useState<string | null>(null);
   const [ruleName, setRuleName] = useState("");
   const [rulePattern, setRulePattern] = useState("");
@@ -155,19 +156,37 @@ export function SmartCleanWorkspace({
       toast.info("Enter both a rule name and glob pattern");
       return;
     }
-    const parsedAge = ruleMinAge.trim() ? Number.parseInt(ruleMinAge, 10) : null;
-    const parsedMb = ruleMinSizeMb.trim() ? Number.parseFloat(ruleMinSizeMb) : null;
+    if (customRules.some((r) => r.pattern === pattern)) {
+      toast.info(`Rule for ${pattern} already exists`);
+      return;
+    }
+    const trimmedAge = ruleMinAge.trim();
+    let minAgeDays: number | null = null;
+    if (trimmedAge) {
+      const parsedAge = Number.parseInt(trimmedAge, 10);
+      if (!Number.isFinite(parsedAge) || parsedAge < 0) {
+        toast.info("Min age must be 0 or greater");
+        return;
+      }
+      minAgeDays = parsedAge;
+    }
+    const trimmedMb = ruleMinSizeMb.trim();
+    let minSizeBytes: number | null = null;
+    if (trimmedMb) {
+      const parsedMb = Number.parseFloat(trimmedMb);
+      if (!Number.isFinite(parsedMb) || parsedMb < 0) {
+        toast.info("Min size (MB) must be 0 or greater");
+        return;
+      }
+      minSizeBytes = parsedMb > 0 ? Math.round(parsedMb * 1_048_576) : null;
+    }
     addCustomRule({
       id: `rule-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       name,
       pattern,
       riskTier: ruleTier,
-      minAgeDays:
-        parsedAge !== null && Number.isFinite(parsedAge) && parsedAge >= 0 ? parsedAge : null,
-      minSizeBytes:
-        parsedMb !== null && Number.isFinite(parsedMb) && parsedMb > 0
-          ? Math.round(parsedMb * 1_048_576)
-          : null,
+      minAgeDays,
+      minSizeBytes,
       enabled: true,
     });
     setRuleName("");
@@ -719,7 +738,10 @@ export function SmartCleanWorkspace({
                             variant="secondary"
                             size="small"
                             leadingIcon={RiRestartLine}
+                            disabled={restoringBatchId === batch.id}
                             onClick={() => {
+                              if (restoringBatchId) return;
+                              setRestoringBatchId(batch.id);
                               void harborApi
                                 .restoreFromTrash(batch.id)
                                 .then(async (res) => {
@@ -741,10 +763,13 @@ export function SmartCleanWorkspace({
                                     });
                                   }
                                 })
-                                .catch((err) => toast.error(String(err)));
+                                .catch((err) => toast.error(String(err)))
+                                .finally(() => {
+                                  setRestoringBatchId((cur) => (cur === batch.id ? null : cur));
+                                });
                             }}
                           >
-                            Restore
+                            {restoringBatchId === batch.id ? "Restoring…" : "Restore"}
                           </Button>
                         )}
                       </motion.div>

@@ -1,4 +1,4 @@
-use crate::cleaner::{classify_node_risk_fast, is_protected_path};
+use crate::cleaner::{classify_node_risk_fast, is_protected_container_dir, is_protected_path};
 use crate::db::Database;
 use crate::macos::{get_finder_tags, get_where_froms, is_macos_alias};
 use crate::models::{
@@ -89,7 +89,7 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
             (&["pdf", "pdfs"], &["pdf"], "PDF"),
             (
                 &["image", "images", "photo", "photos"],
-                &["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "tiff", "bmp", "svg"],
+                &["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "tiff", "tif", "bmp", "svg"],
                 "Images",
             ),
             (
@@ -99,7 +99,7 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
             ),
             (
                 &["installer", "installers", "dmg"],
-                &["dmg", "pkg", "iso", "xip", "mpkg"],
+                &["dmg", "pkg", "iso", "xip", "mpkg", "cdr"],
                 "Installers",
             ),
             (
@@ -109,7 +109,7 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
             ),
             (
                 &["doc", "docs", "document", "documents"],
-                &["pdf", "doc", "docx", "pages", "md", "markdown", "txt", "rtf"],
+                &["pdf", "doc", "docx", "pages", "md", "markdown", "txt", "rtf", "csv"],
                 "Docs",
             ),
         ];
@@ -287,13 +287,15 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
         {
             continue;
         }
-        qf.text_terms.push(word.to_string());
-        qf.chips.push(ParsedFilterChip {
-            id: format!("txt-{}", word),
-            kind: "text".into(),
-            label: format!("\"{}\"", word),
-            raw: word.to_string(),
-        });
+        if !qf.text_terms.iter().any(|t| t == word) {
+            qf.text_terms.push(word.to_string());
+            qf.chips.push(ParsedFilterChip {
+                id: format!("txt-{}", word),
+                kind: "text".into(),
+                label: format!("\"{}\"", word),
+                raw: word.to_string(),
+            });
+        }
     }
 
     qf
@@ -311,11 +313,10 @@ pub fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
     }
     match ext.to_ascii_lowercase().as_str() {
         "pdf" => "PDF Document".into(),
-        "png" | "jpg" | "jpeg" | "heic" | "heif" | "webp" | "gif" | "tiff" | "bmp" | "svg" => {
-            "Image".into()
-        }
+        "png" | "jpg" | "jpeg" | "heic" | "heif" | "webp" | "gif" | "tiff" | "tif" | "bmp"
+        | "svg" => "Image".into(),
         "mp4" | "mov" | "mkv" | "avi" | "m4v" | "webm" => "Video".into(),
-        "mp3" | "wav" | "flac" | "m4a" => "Audio".into(),
+        "mp3" | "wav" | "flac" | "m4a" | "aac" => "Audio".into(),
         "dmg" | "pkg" | "iso" | "xip" | "mpkg" | "cdr" => "Installer".into(),
         "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "7z" | "rar" => "Archive".into(),
         "ts" | "tsx" | "js" | "jsx" | "rs" | "py" | "swift" | "go" | "rb" | "java" | "kt"
@@ -351,7 +352,11 @@ fn build_finder_entry(
     let p_str = path.to_string_lossy().to_string();
 
     let mut size = if is_dir { 0 } else { meta.st_size() };
-    let mut allocated = if is_dir { 0 } else { meta.st_blocks() * 512 };
+    let mut allocated = if is_dir {
+        0
+    } else {
+        meta.st_blocks().saturating_mul(512)
+    };
     let mut size_is_estimated = is_dir;
     if let Some(idx) = scan_index {
         if let Some(&nid) = idx.path_to_id.get(&p_str) {
@@ -400,12 +405,14 @@ fn build_finder_entry(
         }
     }
     if let Some(max_sz) = query_filter.max_size_bytes {
-        if allocated.max(size) > max_sz {
+        if size_is_estimated || allocated.max(size) > max_sz {
             return None;
         }
     }
     if let Some(max_days) = query_filter.max_age_days {
-        if modified_ms > 0 && now_ms - modified_ms > max_days * DAY_MS {
+        if modified_ms <= 0
+            || now_ms.saturating_sub(modified_ms) > max_days.saturating_mul(DAY_MS)
+        {
             return None;
         }
     }
@@ -612,7 +619,7 @@ pub fn list_directory(
         let limit = req.limit.unwrap_or(500).clamp(1, 5000);
         let paged = entries.into_iter().skip(offset).take(limit).collect();
         return Ok(FinderListResponse {
-            path: req.path,
+            path: format!("pier://tag/{}", color_str),
             parent_path: None,
             entries: paged,
             total_entries,
@@ -691,6 +698,9 @@ pub fn list_directory(
     let dir = PathBuf::from(&normalized);
     if !dir.exists() {
         return Err(anyhow!("Directory does not exist: {}", normalized));
+    }
+    if !dir.is_dir() {
+        return Err(anyhow!("Path is not a directory: {}", normalized));
     }
     let dir_str = dir.to_string_lossy().to_string();
     let parent_path = dir.parent().map(|p| p.to_string_lossy().to_string());
@@ -845,41 +855,28 @@ pub fn list_directory(
 
 fn sort_entries(entries: &mut [FinderEntry], sort_by: SortField, sort_asc: bool) {
     entries.sort_by(|a, b| {
-        let ord = match sort_by {
+        if sort_by == SortField::Name {
+            let primary = a.name.to_lowercase().cmp(&b.name.to_lowercase());
+            let ordered = if sort_asc { primary } else { primary.reverse() };
+            return ordered
+                .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.path.cmp(&b.path));
+        }
+        let primary = match sort_by {
             SortField::Size => a
                 .allocated_size
                 .max(a.size)
-                .cmp(&b.allocated_size.max(b.size))
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path)),
-            SortField::LogicalSize => a
-                .size
-                .cmp(&b.size)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path)),
-            SortField::Name => a
-                .name
-                .to_lowercase()
-                .cmp(&b.name.to_lowercase())
-                .then_with(|| a.path.cmp(&b.path)),
-            SortField::Modified => a
-                .modified_ms
-                .cmp(&b.modified_ms)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path)),
-            SortField::Kind => a
-                .kind
-                .to_lowercase()
-                .cmp(&b.kind.to_lowercase())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path)),
-            SortField::Files => a
-                .is_dir
-                .cmp(&b.is_dir)
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-                .then_with(|| a.path.cmp(&b.path)),
+                .cmp(&b.allocated_size.max(b.size)),
+            SortField::LogicalSize => a.size.cmp(&b.size),
+            SortField::Modified => a.modified_ms.cmp(&b.modified_ms),
+            SortField::Kind => a.kind.to_lowercase().cmp(&b.kind.to_lowercase()),
+            SortField::Files => a.is_dir.cmp(&b.is_dir),
+            SortField::Name => unreachable!(),
         };
-        if sort_asc { ord } else { ord.reverse() }
+        let ordered = if sort_asc { primary } else { primary.reverse() };
+        ordered
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.path.cmp(&b.path))
     });
 }
 
@@ -950,10 +947,11 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
         _ => None,
     };
 
+    let expanded_paths: Vec<String> = paths.iter().map(|s| expand_tilde(s)).collect();
     let mut target_counts: HashMap<String, usize> = HashMap::new();
-    let mut items = Vec::with_capacity(paths.len());
+    let mut items = Vec::with_capacity(expanded_paths.len());
 
-    for (idx, raw) in paths.iter().enumerate() {
+    for (idx, raw) in expanded_paths.iter().enumerate() {
         let p = Path::new(raw);
         let original_name = p
             .file_name()
@@ -1032,7 +1030,10 @@ pub fn compute_rename_preview(paths: &[String], rule: &RenameRule) -> RenamePrev
         });
     }
 
-    let original_set_lower: HashSet<String> = paths.iter().map(|s| s.to_ascii_lowercase()).collect();
+    let original_set_lower: HashSet<String> = expanded_paths
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
     let mut changed_count = 0usize;
     let mut conflict_count = 0usize;
     for item in &mut items {
@@ -1176,7 +1177,7 @@ pub fn execute_batch_rename(paths: &[String], rule: &RenameRule) -> RenameResult
 
 pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
     let dest = PathBuf::from(expand_tilde(target_dir));
-    if let Some(reason) = is_protected_path(&dest) {
+    if let Some(reason) = is_protected_container_dir(&dest) {
         return Err(anyhow!("Protected destination blocked: {}", reason));
     }
     if !dest.is_dir() {
@@ -1185,7 +1186,8 @@ pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
     let dest_canon = std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
     let mut moved = 0usize;
     for src in sources {
-        let p = Path::new(src);
+        let src_expanded = expand_tilde(src);
+        let p = Path::new(&src_expanded);
         if let Some(reason) = is_protected_path(p) {
             return Err(anyhow!("Protected path blocked: {}", reason));
         }
@@ -1222,7 +1224,10 @@ pub fn move_items(sources: &[String], target_dir: &str) -> Result<usize> {
                     std::os::unix::fs::symlink(link_target, &target)?;
                     std::fs::remove_file(p)?;
                 } else if meta.is_dir() {
-                    copy_dir_recursive(p, &target)?;
+                    if let Err(e) = copy_dir_recursive(p, &target) {
+                        let _ = std::fs::remove_dir_all(&target);
+                        return Err(e);
+                    }
                     std::fs::remove_dir_all(p)?;
                 } else {
                     std::fs::copy(p, &target)?;
@@ -1246,7 +1251,14 @@ pub fn create_entry(parent_dir: &str, name: &str, is_dir: bool) -> Result<String
     {
         return Err(anyhow!("Invalid entry name"));
     }
-    let target = PathBuf::from(expand_tilde(parent_dir)).join(trimmed);
+    let parent = PathBuf::from(expand_tilde(parent_dir));
+    if let Some(reason) = is_protected_container_dir(&parent) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
+    if !parent.is_dir() {
+        return Err(anyhow!("Parent folder does not exist: {}", parent_dir));
+    }
+    let target = parent.join(trimmed);
     if let Some(reason) = is_protected_path(&target) {
         return Err(anyhow!("Protected path blocked: {}", reason));
     }
@@ -1278,14 +1290,15 @@ pub fn rename_item(path: &str, new_name: &str) -> Result<String> {
     {
         return Err(anyhow!("Filename cannot be empty or contain '/'"));
     }
-    let src = Path::new(path);
+    let expanded = expand_tilde(path);
+    let src = Path::new(&expanded);
     if let Some(reason) = is_protected_path(src) {
         return Err(anyhow!("Protected path blocked: {}", reason));
     }
     let parent = src.parent().ok_or_else(|| anyhow!("Cannot rename root"))?;
     let dest = parent.join(trimmed);
     if dest == src {
-        return Ok(path.to_string());
+        return Ok(expanded);
     }
     if let Some(reason) = is_protected_path(&dest) {
         return Err(anyhow!("Protected destination blocked: {}", reason));
@@ -1320,12 +1333,13 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<()> {
 pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
     let mut created = Vec::new();
     for raw in sources {
-        let src = Path::new(raw);
+        let expanded = expand_tilde(raw);
+        let src = Path::new(&expanded);
         if let Some(reason) = is_protected_path(src) {
             return Err(anyhow!("Protected path blocked: {}", reason));
         }
         let parent = src.parent().ok_or_else(|| anyhow!("Invalid source path"))?;
-        if let Some(reason) = is_protected_path(parent) {
+        if let Some(reason) = is_protected_container_dir(parent) {
             return Err(anyhow!("Protected destination blocked: {}", reason));
         }
         let meta = std::fs::symlink_metadata(src)?;
@@ -1354,11 +1368,17 @@ pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
             candidate = parent.join(format!("{} copy {}{}", stem, n, ext));
             n += 1;
         }
+        if let Some(reason) = is_protected_path(&candidate) {
+            return Err(anyhow!("Protected destination blocked: {}", reason));
+        }
         if is_symlink {
             let link_target = std::fs::read_link(src)?;
             std::os::unix::fs::symlink(link_target, &candidate)?;
         } else if is_dir {
-            copy_dir_recursive(src, &candidate)?;
+            if let Err(e) = copy_dir_recursive(src, &candidate) {
+                let _ = std::fs::remove_dir_all(&candidate);
+                return Err(e);
+            }
         } else {
             std::fs::copy(src, &candidate)?;
         }
@@ -1368,11 +1388,12 @@ pub fn duplicate_items(sources: &[String]) -> Result<Vec<String>> {
 }
 
 pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
-    let p = Path::new(path);
+    let expanded = expand_tilde(path);
+    let p = Path::new(&expanded);
     let meta = std::fs::symlink_metadata(p)?;
     if meta.file_type().is_symlink() {
         return Ok(FilePreviewPayload {
-            path: path.to_string(),
+            path: expanded,
             kind: "none".into(),
             mime_type: None,
             data_url: None,
@@ -1388,9 +1409,9 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
 
     if meta.is_dir() {
         if ext == "app" {
-            if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(path, 512) {
+            if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(&expanded, 512) {
                 return Ok(FilePreviewPayload {
-                    path: path.to_string(),
+                    path: expanded,
                     kind: "image".into(),
                     mime_type: Some("image/png".into()),
                     data_url: Some(data_url),
@@ -1400,7 +1421,7 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
             }
         }
         return Ok(FilePreviewPayload {
-            path: path.to_string(),
+            path: expanded,
             kind: "none".into(),
             mime_type: None,
             data_url: None,
@@ -1423,7 +1444,7 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
             let bytes = std::fs::read(p)?;
             let b64 = crate::thumbs::encode_base64(&bytes);
             return Ok(FilePreviewPayload {
-                path: path.to_string(),
+                path: expanded,
                 kind: "image".into(),
                 mime_type: Some(mime.into()),
                 data_url: Some(format!("data:{};base64,{}", mime, b64)),
@@ -1453,9 +1474,9 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
             | "webm"
             | "avi"
     ) {
-        if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(path, 512) {
+        if let Ok(Some(data_url)) = crate::thumbs::get_file_thumbnail(&expanded, 512) {
             return Ok(FilePreviewPayload {
-                path: path.to_string(),
+                path: expanded,
                 kind: "image".into(),
                 mime_type: Some("image/png".into()),
                 data_url: Some(data_url),
@@ -1526,7 +1547,7 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         buf.truncate(n);
         if buf.contains(&0) {
             return Ok(FilePreviewPayload {
-                path: path.to_string(),
+                path: expanded,
                 kind: "none".into(),
                 mime_type: None,
                 data_url: None,
@@ -1536,7 +1557,7 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         }
         let snippet = String::from_utf8_lossy(&buf).to_string();
         return Ok(FilePreviewPayload {
-            path: path.to_string(),
+            path: expanded,
             kind: "text".into(),
             mime_type: Some("text/plain".into()),
             data_url: None,
@@ -1546,7 +1567,7 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
     }
 
     Ok(FilePreviewPayload {
-        path: path.to_string(),
+        path: expanded,
         kind: "none".into(),
         mime_type: None,
         data_url: None,
@@ -1571,7 +1592,7 @@ fn non_colliding_path(parent: &Path, stem: &str, ext: &str) -> PathBuf {
 
 pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
     let dest_root = PathBuf::from(expand_tilde(target_dir));
-    if let Some(reason) = is_protected_path(&dest_root) {
+    if let Some(reason) = is_protected_container_dir(&dest_root) {
         return Err(anyhow!("Protected destination blocked: {}", reason));
     }
     if !dest_root.exists() || !dest_root.is_dir() {
@@ -1581,7 +1602,8 @@ pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
     let mut created = Vec::new();
 
     for raw in sources {
-        let src = Path::new(raw);
+        let src_expanded = expand_tilde(raw);
+        let src = Path::new(&src_expanded);
         if let Some(reason) = is_protected_path(src) {
             return Err(anyhow!("Protected path blocked: {}", reason));
         }
@@ -1615,11 +1637,17 @@ pub fn copy_items(sources: &[String], target_dir: &str) -> Result<Vec<String>> {
         };
 
         let candidate = non_colliding_path(&dest_root, &stem, &ext);
+        if let Some(reason) = is_protected_path(&candidate) {
+            return Err(anyhow!("Protected destination blocked: {}", reason));
+        }
         if is_symlink {
             let link_target = std::fs::read_link(src)?;
             std::os::unix::fs::symlink(link_target, &candidate)?;
         } else if is_dir {
-            copy_dir_recursive(src, &candidate)?;
+            if let Err(e) = copy_dir_recursive(src, &candidate) {
+                let _ = std::fs::remove_dir_all(&candidate);
+                return Err(e);
+            }
         } else {
             std::fs::copy(src, &candidate)?;
         }
@@ -1632,14 +1660,15 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
     if sources.is_empty() {
         return Err(anyhow!("Select at least one item to compress."));
     }
-    let first = Path::new(&sources[0]);
+    let expanded_sources: Vec<String> = sources.iter().map(|s| expand_tilde(s)).collect();
+    let first = Path::new(&expanded_sources[0]);
     let parent = first
         .parent()
-        .ok_or_else(|| anyhow!("Invalid source path: {}", sources[0]))?;
-    if let Some(reason) = is_protected_path(parent) {
+        .ok_or_else(|| anyhow!("Invalid source path: {}", expanded_sources[0]))?;
+    if let Some(reason) = is_protected_container_dir(parent) {
         return Err(anyhow!("Protected destination blocked: {}", reason));
     }
-    for raw in sources {
+    for raw in &expanded_sources {
         let p = Path::new(raw);
         if let Some(reason) = is_protected_path(p) {
             return Err(anyhow!("Protected path blocked: {}", reason));
@@ -1649,7 +1678,7 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         }
     }
 
-    if sources.len() == 1 {
+    if expanded_sources.len() == 1 {
         let stem = first
             .file_stem()
             .or_else(|| first.file_name())
@@ -1666,7 +1695,7 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
                     "-k",
                     "--sequesterRsrc",
                     "--keepParent",
-                    &sources[0],
+                    &expanded_sources[0],
                     &zip_path.to_string_lossy(),
                 ])
                 .output()
@@ -1674,7 +1703,7 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         } else {
             let name = first
                 .file_name()
-                .ok_or_else(|| anyhow!("Invalid item name: {}", sources[0]))?
+                .ok_or_else(|| anyhow!("Invalid item name: {}", expanded_sources[0]))?
                 .to_string_lossy()
                 .to_string();
             Command::new("zip")
@@ -1692,7 +1721,9 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         return Ok(zip_path.to_string_lossy().to_string());
     }
 
-    let same_parent = sources.iter().all(|s| Path::new(s).parent() == Some(parent));
+    let same_parent = expanded_sources
+        .iter()
+        .all(|s| Path::new(s).parent() == Some(parent));
     let (zip_path, out) = if same_parent {
         let zp = non_colliding_path(parent, "Archive", ".zip");
         let mut args = vec![
@@ -1700,7 +1731,7 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
             "-y".to_string(),
             zp.to_string_lossy().to_string(),
         ];
-        for raw in sources {
+        for raw in &expanded_sources {
             let name = Path::new(raw)
                 .file_name()
                 .ok_or_else(|| anyhow!("Invalid item name: {}", raw))?
@@ -1716,20 +1747,23 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
         (zp, res)
     } else {
         let mut anc = parent.to_path_buf();
-        while !sources.iter().all(|s| Path::new(s).starts_with(&anc)) {
+        while !expanded_sources.iter().all(|s| Path::new(s).starts_with(&anc)) {
             let Some(next) = anc.parent() else {
                 break;
             };
             anc = next.to_path_buf();
         }
-        if anc != Path::new("/") && sources.iter().all(|s| Path::new(s).starts_with(&anc)) {
+        if anc != Path::new("/")
+            && is_protected_container_dir(&anc).is_none()
+            && expanded_sources.iter().all(|s| Path::new(s).starts_with(&anc))
+        {
             let zp = non_colliding_path(&anc, "Archive", ".zip");
             let mut args = vec![
                 "-r".to_string(),
                 "-y".to_string(),
                 zp.to_string_lossy().to_string(),
             ];
-            for raw in sources {
+            for raw in &expanded_sources {
                 let rel = Path::new(raw)
                     .strip_prefix(&anc)
                     .map_err(|_| anyhow!("Invalid source path: {}", raw))?;
@@ -1749,7 +1783,7 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
                 "-y".to_string(),
                 zp.to_string_lossy().to_string(),
             ];
-            for raw in sources {
+            for raw in &expanded_sources {
                 args.push(raw.clone());
             }
             let res = Command::new("zip")
@@ -1769,7 +1803,8 @@ pub fn compress_items(sources: &[String]) -> Result<String> {
 }
 
 pub fn compute_file_hash(path: &str) -> Result<String> {
-    let p = Path::new(path);
+    let expanded = expand_tilde(path);
+    let p = Path::new(&expanded);
     let meta = std::fs::metadata(p)?;
     if !meta.is_file() {
         return Err(anyhow!("Can only hash regular files"));
@@ -1808,14 +1843,17 @@ pub fn validate_archive_member_paths(members: &[String]) -> Result<()> {
 }
 
 pub fn extract_archive(archive_path: &str) -> Result<String> {
-    let p = Path::new(archive_path);
-    if !p.exists() {
-        return Err(anyhow!("Archive does not exist: {}", archive_path));
+    let expanded = expand_tilde(archive_path);
+    let p = Path::new(&expanded);
+    let meta = std::fs::metadata(p)
+        .map_err(|_| anyhow!("Archive does not exist: {}", expanded))?;
+    if !meta.is_file() {
+        return Err(anyhow!("Archive path is not a regular file: {}", expanded));
     }
     let parent = p
         .parent()
-        .ok_or_else(|| anyhow!("Invalid archive path: {}", archive_path))?;
-    if let Some(reason) = is_protected_path(parent) {
+        .ok_or_else(|| anyhow!("Invalid archive path: {}", expanded))?;
+    if let Some(reason) = is_protected_container_dir(parent) {
         return Err(anyhow!("Protected destination blocked: {}", reason));
     }
     let raw_name = p
@@ -1831,18 +1869,18 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
         || fname_l.ends_with(".tar.bz2")
         || fname_l.ends_with(".tar.xz");
     if !is_zip && !is_tar {
-        return Err(anyhow!("Unsupported archive format: {}", archive_path));
+        return Err(anyhow!("Unsupported archive format: {}", expanded));
     }
 
     // Validate archive entries before creating dest_dir or extracting (fail closed)
     let listing = if is_zip {
         Command::new("unzip")
-            .args(["-Z1", archive_path])
+            .args(["-Z1", &expanded])
             .output()
             .map_err(|e| anyhow!("Failed to inspect zip archive: {}", e))?
     } else {
         Command::new("tar")
-            .args(["-tf", archive_path])
+            .args(["-tf", &expanded])
             .output()
             .map_err(|e| anyhow!("Failed to inspect tar archive: {}", e))?
     };
@@ -1880,16 +1918,19 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
     };
 
     let dest_dir = non_colliding_path(parent, &stem, "");
+    if let Some(reason) = is_protected_path(&dest_dir) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
     std::fs::create_dir_all(&dest_dir)?;
 
     let out = if is_zip {
         Command::new("ditto")
-            .args(["-x", "-k", archive_path, &dest_dir.to_string_lossy()])
+            .args(["-x", "-k", &expanded, &dest_dir.to_string_lossy()])
             .output()
             .map_err(|e| anyhow!("Failed to run ditto: {}", e))?
     } else {
         Command::new("tar")
-            .args(["-xf", archive_path, "-C", &dest_dir.to_string_lossy()])
+            .args(["-xf", &expanded, "-C", &dest_dir.to_string_lossy()])
             .output()
             .map_err(|e| anyhow!("Failed to run tar: {}", e))?
     };
@@ -1905,21 +1946,22 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
 }
 
 pub fn get_path_size(path: &str) -> Result<PathSizeResult> {
-    let p = Path::new(path);
+    let expanded = expand_tilde(path);
+    let p = Path::new(&expanded);
     let meta = std::fs::symlink_metadata(p)?;
     if meta.file_type().is_symlink() {
         return Ok(PathSizeResult {
-            path: path.to_string(),
+            path: expanded,
             logical_bytes: meta.st_size(),
-            allocated_bytes: meta.st_blocks() * 512,
+            allocated_bytes: meta.st_blocks().saturating_mul(512),
             file_count: 1,
         });
     }
     if !meta.is_dir() {
         return Ok(PathSizeResult {
-            path: path.to_string(),
+            path: expanded,
             logical_bytes: meta.st_size(),
-            allocated_bytes: meta.st_blocks() * 512,
+            allocated_bytes: meta.st_blocks().saturating_mul(512),
             file_count: 1,
         });
     }
@@ -1946,13 +1988,13 @@ pub fn get_path_size(path: &str) -> Result<PathSizeResult> {
                 continue;
             }
             logical_bytes = logical_bytes.saturating_add(m.st_size());
-            allocated_bytes = allocated_bytes.saturating_add(m.st_blocks() * 512);
+            allocated_bytes = allocated_bytes.saturating_add(m.st_blocks().saturating_mul(512));
             file_count += 1;
         }
     }
 
     Ok(PathSizeResult {
-        path: path.to_string(),
+        path: expanded,
         logical_bytes,
         allocated_bytes,
         file_count,

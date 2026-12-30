@@ -87,7 +87,7 @@ pub fn cancel_scan(state: State<'_, AppState>, job_id: String) -> Result<(), Str
 }
 
 #[tauri::command]
-pub fn get_tree_node(
+pub async fn get_tree_node(
     state: State<'_, AppState>,
     scan_id: String,
     node_id: usize,
@@ -98,19 +98,21 @@ pub fn get_tree_node(
     let idx = state
         .scans
         .get(&scan_id)
-        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
-    scanner::get_tree_node(
-        &idx,
-        node_id,
-        sort_by.unwrap_or(SortField::Size),
-        offset.unwrap_or(0),
-        limit.unwrap_or(100),
-    )
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?
+        .clone();
+    let sort = sort_by.unwrap_or(SortField::Size);
+    let off = offset.unwrap_or(0);
+    let lim = limit.unwrap_or(100);
+    tauri::async_runtime::spawn_blocking(move || {
+        scanner::get_tree_node(&idx, node_id, sort, off, lim)
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn get_treemap_buckets(
+pub async fn get_treemap_buckets(
     state: State<'_, AppState>,
     scan_id: String,
     root_node_id: Option<usize>,
@@ -120,13 +122,16 @@ pub fn get_treemap_buckets(
     let idx = state
         .scans
         .get(&scan_id)
-        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
-    scanner::get_treemap_buckets(
-        &idx,
-        root_node_id.unwrap_or(0),
-        depth.unwrap_or(2),
-        min_percent.unwrap_or(1.5),
-    )
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?
+        .clone();
+    let root_id = root_node_id.unwrap_or(0);
+    let d = depth.unwrap_or(2);
+    let mp = min_percent.unwrap_or(1.5);
+    tauri::async_runtime::spawn_blocking(move || {
+        scanner::get_treemap_buckets(&idx, root_id, d, mp)
+    })
+    .await
+    .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())
 }
 

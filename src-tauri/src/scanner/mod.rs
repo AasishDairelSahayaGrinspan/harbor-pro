@@ -289,7 +289,16 @@ pub fn scan_directory_sync(
     let mut seen_dirs: HashSet<(u64, u64)> = HashSet::new();
     let scanning_root = canonical_root == Path::new("/");
 
-    let root_meta = std::fs::symlink_metadata(&canonical_root)?;
+    let root_meta = std::fs::metadata(&canonical_root)?;
+    if !root_meta.is_dir() {
+        return Err(anyhow!(
+            "Target path is not a directory: {}",
+            canonical_root.display()
+        ));
+    }
+    let is_root_symlink = std::fs::symlink_metadata(&canonical_root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
     seen_dirs.insert((root_meta.st_dev(), root_meta.st_ino()));
     let root_str = canonical_root.to_string_lossy().to_string();
     let root_name = canonical_root
@@ -305,7 +314,7 @@ pub fn scan_directory_sync(
         name: root_name,
         path: root_str.clone(),
         is_dir: true,
-        is_symlink: root_meta.file_type().is_symlink(),
+        is_symlink: is_root_symlink,
         logical_size: 0,
         allocated_size: 0,
         file_count: 0,
@@ -392,7 +401,11 @@ pub fn scan_directory_sync(
         }
 
         let logical_size = if is_dir { 0 } else { meta.st_size() };
-        let mut allocated_size = if is_dir { 0 } else { meta.st_blocks() * 512 };
+        let mut allocated_size = if is_dir {
+            0
+        } else {
+            meta.st_blocks().saturating_mul(512)
+        };
         let dev = meta.st_dev();
         let ino = meta.st_ino();
         let nlink = meta.st_nlink();
@@ -400,7 +413,7 @@ pub fn scan_directory_sync(
         if is_dir && !seen_dirs.insert((dev, ino)) {
             continue;
         }
-        if !is_dir && nlink > 1 && !seen_hardlinks.insert((dev, ino)) {
+        if !is_dir && !is_symlink && nlink > 1 && !seen_hardlinks.insert((dev, ino)) {
             allocated_size = 0;
             hardlinks_deduped += 1;
             if let Some(ref c) = counters {
@@ -538,6 +551,9 @@ pub fn start_scan_job(
     let root_path = PathBuf::from(&expanded);
     if !root_path.exists() {
         return Err(anyhow!("Path does not exist: {}", expanded));
+    }
+    if !root_path.is_dir() {
+        return Err(anyhow!("Target path is not a directory: {}", expanded));
     }
 
     let ctrl = Arc::new(ScanControl::new());
@@ -732,24 +748,39 @@ pub fn get_tree_node(
                 .allocated_size
                 .cmp(&na.allocated_size)
                 .then_with(|| nb.logical_size.cmp(&na.logical_size))
-                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase()))
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
             SortField::LogicalSize => nb
                 .logical_size
                 .cmp(&na.logical_size)
-                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
-            SortField::Name => na.name.to_lowercase().cmp(&nb.name.to_lowercase()),
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase()))
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
+            SortField::Name => na
+                .name
+                .to_lowercase()
+                .cmp(&nb.name.to_lowercase())
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
             SortField::Modified => nb
                 .modified_ms
                 .cmp(&na.modified_ms)
-                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase()))
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
             SortField::Files => nb
                 .file_count
                 .cmp(&na.file_count)
-                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase()))
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
             SortField::Kind => na
                 .category
                 .cmp(&nb.category)
-                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase()))
+                .then_with(|| na.name.cmp(&nb.name))
+                .then_with(|| na.id.cmp(&nb.id)),
         }
     });
 
@@ -794,6 +825,8 @@ fn build_treemap_children(
             .max(index.nodes[b].logical_size);
         sb.cmp(&sa)
             .then_with(|| index.nodes[a].name.to_lowercase().cmp(&index.nodes[b].name.to_lowercase()))
+            .then_with(|| index.nodes[a].name.cmp(&index.nodes[b].name))
+            .then_with(|| a.cmp(&b))
     });
 
     let mut buckets = Vec::new();
@@ -802,14 +835,14 @@ fn build_treemap_children(
     let mut other_files = 0u64;
     let mut other_count = 0usize;
 
-    for (i, cid) in ids.into_iter().enumerate() {
+    for cid in ids {
         let child = &index.nodes[cid];
         let size = child.allocated_size.max(child.logical_size);
         if size == 0 {
             continue;
         }
         let pct = (size as f64 / total as f64) * 100.0;
-        if pct < min_percent || i >= 20 {
+        if pct < min_percent || buckets.len() >= 20 {
             other_alloc = other_alloc.saturating_add(child.allocated_size);
             other_logic = other_logic.saturating_add(child.logical_size);
             other_files = other_files.saturating_add(child.file_count);
@@ -869,11 +902,16 @@ pub fn get_treemap_buckets(
         .get(root_node_id)
         .ok_or_else(|| anyhow!("Root node {} not found", root_node_id))?;
 
+    let safe_min_percent = if min_percent.is_finite() {
+        min_percent.clamp(0.2, 25.0)
+    } else {
+        1.5
+    };
     let buckets = build_treemap_children(
         index,
         root_node_id,
         depth.clamp(1, 4),
-        min_percent.clamp(0.2, 25.0),
+        safe_min_percent,
     );
 
     let mut cat_map: HashMap<String, (u64, u64, u64, bool, bool)> = HashMap::new();
