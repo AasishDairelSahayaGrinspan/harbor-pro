@@ -1093,7 +1093,7 @@ export default function App() {
           }}
         />
         <AppInstallModal
-          onRefreshVolumes={() => void refreshVolumes()}
+          onRefreshVolumes={refreshVolumes}
           onCompleted={(auditBatchId) => {
             bumpFinderRefresh();
             setAppsRefreshNonce((n) => n + 1);

@@ -12,6 +12,10 @@ import {
 import { Button } from "@/components/base/buttons/button";
 import { Chip } from "@/components/base/badges/chip";
 import { SearchField } from "@/components/base/search-field/search-field";
+import {
+  SegmentedControl,
+  SegmentedControlItem,
+} from "@/components/base/segmented-control/segmented-control";
 import { Select, SelectItem } from "@/components/base/select/select";
 import { Spinner } from "@/components/base/spinner/spinner";
 import { toast } from "@/components/base/toast/toast";
@@ -25,6 +29,7 @@ import { MAC_EASE } from "@/lib/motion";
 import type { InstalledAppInfo } from "@shared/types";
 
 type AppSort = "total" | "app" | "leftovers" | "name" | "modified";
+type AppFilter = "all" | "removable" | "with-data";
 
 function AppIconThumb({ path, modifiedMs }: { path: string; modifiedMs?: number }) {
   const thumb = useFileThumbnail(path, 64, true, modifiedMs);
@@ -52,6 +57,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
   const [loading, setLoading] = useState(false);
   const [query, setQuery] = useState("");
   const [sortBy, setSortBy] = useState<AppSort>("total");
+  const [filterMode, setFilterMode] = useState<AppFilter>("all");
   const fade = useScrollFade();
 
   const loadApps = useCallback(async () => {
@@ -88,12 +94,15 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    const list = apps.filter(
-      (a) =>
+    const list = apps.filter((a) => {
+      if (filterMode === "removable" && (a.isSystemApp || a.isSelf)) return false;
+      if (filterMode === "with-data" && a.leftoversBytes <= 0) return false;
+      return (
         !q ||
         a.name.toLowerCase().includes(q) ||
-        (a.bundleId ?? "").toLowerCase().includes(q),
-    );
+        (a.bundleId ?? "").toLowerCase().includes(q)
+      );
+    });
     const sorted = [...list];
     sorted.sort((a, b) => {
       if (sortBy === "name") return a.name.toLowerCase().localeCompare(b.name.toLowerCase());
@@ -103,7 +112,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
       return b.totalSizeBytes - a.totalSizeBytes;
     });
     return sorted;
-  }, [apps, query, sortBy]);
+  }, [apps, filterMode, query, sortBy]);
 
   const stats: Stat[] = [
     {
@@ -146,8 +155,22 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
               Inspect every app alongside its ~/Library caches and preferences, or uninstall cleanly to Bin.
             </p>
           </div>
-          <div className="flex items-center gap-2">
-            <div className="w-52">
+          <div className="flex flex-wrap items-center gap-2">
+            <SegmentedControl
+              aria-label="Filter apps by type"
+              selectedKeys={new Set([filterMode])}
+              onSelectionChange={(keys) => {
+                const first = [...keys][0];
+                if (first === "all" || first === "removable" || first === "with-data") {
+                  setFilterMode(first);
+                }
+              }}
+            >
+              <SegmentedControlItem id="all">All</SegmentedControlItem>
+              <SegmentedControlItem id="removable">Removable</SegmentedControlItem>
+              <SegmentedControlItem id="with-data">With Data</SegmentedControlItem>
+            </SegmentedControl>
+            <div className="w-48">
               <SearchField
                 aria-label="Filter installed apps"
                 size="small"
@@ -159,7 +182,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
             <Select
               aria-label="Sort apps"
               size="sm"
-              className="w-40"
+              className="w-36"
               selectedKey={sortBy}
               onSelectionChange={(k) => {
                 if (k != null) setSortBy(String(k) as AppSort);

@@ -148,6 +148,7 @@ export function FinderPane({
   const setDualPane = useHarborStore((s) => s.setFinderDualPane);
   const finderClipboard = useHarborStore((s) => s.finderClipboard);
   const setFinderClipboard = useHarborStore((s) => s.setFinderClipboard);
+  const recordRecentFinderPath = useHarborStore((s) => s.recordRecentFinderPath);
   const refreshNonce = useHarborStore((s) => s.finderRefreshNonce);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
   const setInspectorEntry = useHarborStore((s) => s.setInspectorEntry);
@@ -243,9 +244,10 @@ export function FinderPane({
         }),
       );
       clearSelectionState();
+      recordRecentFinderPath(nextPath);
       onPathChange(nextPath);
     },
-    [activeTabId, clearSelectionState, onPathChange],
+    [activeTabId, clearSelectionState, onPathChange, recordRecentFinderPath],
   );
 
   const openNewTab = useCallback(
@@ -255,9 +257,10 @@ export function FinderPane({
       setTabs((prev) => [...prev, { id, entries: [dest], index: 0, direction: 1 }]);
       setActiveTabId(id);
       clearSelectionState();
+      recordRecentFinderPath(dest);
       onPathChange(dest);
     },
-    [clearSelectionState, homeDir, onPathChange, path],
+    [clearSelectionState, homeDir, onPathChange, path, recordRecentFinderPath],
   );
 
   const closeTab = useCallback(

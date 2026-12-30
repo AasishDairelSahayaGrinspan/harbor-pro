@@ -128,9 +128,15 @@ pub fn resolve_app_icon_icns(app_path: &Path) -> Option<PathBuf> {
     None
 }
 
+pub fn is_valid_png_bytes(bytes: &[u8]) -> bool {
+    const PNG_SIG: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    bytes.len() >= PNG_SIG.len() && bytes.starts_with(PNG_SIG)
+}
+
 fn read_png_data_url(path: &Path) -> Option<String> {
     let bytes = std::fs::read(path).ok()?;
-    if bytes.is_empty() {
+    if !is_valid_png_bytes(&bytes) {
+        let _ = std::fs::remove_file(path);
         return None;
     }
     Some(format!("data:image/png;base64,{}", encode_base64(&bytes)))
@@ -184,6 +190,10 @@ fn generate_with_qlmanage(source: &Path, max_size: u32, out_png: &Path) -> bool 
 }
 
 fn generate_with_sips(source: &Path, max_size: u32, out_png: &Path) -> bool {
+    let Some(parent) = out_png.parent() else {
+        return false;
+    };
+    let tmp_png = parent.join(format!("sips_{}.png", Uuid::new_v4()));
     let size_arg = max_size.to_string();
     let status = Command::new("sips")
         .args([
@@ -194,12 +204,18 @@ fn generate_with_sips(source: &Path, max_size: u32, out_png: &Path) -> bool {
             &size_arg,
             &source.to_string_lossy(),
             "--out",
-            &out_png.to_string_lossy(),
+            &tmp_png.to_string_lossy(),
         ])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .status();
-    matches!(status, Ok(s) if s.success()) && out_png.is_file()
+    let ok = matches!(status, Ok(s) if s.success()) && tmp_png.is_file();
+    if ok && std::fs::rename(&tmp_png, out_png).is_ok() {
+        true
+    } else {
+        let _ = std::fs::remove_file(&tmp_png);
+        false
+    }
 }
 
 pub fn get_file_thumbnail(path: &str, max_size: u32) -> Result<Option<String>> {

@@ -804,6 +804,7 @@ pub fn preview_cleanup(
     let check_paths: Vec<String> = allowed_paths.iter().cloned().collect();
     let open_handles = check_open_handles(&check_paths);
     let token = Uuid::new_v4().to_string();
+    confirm_tokens.retain(|_, v| v.expires_at_ms > now_ms);
     confirm_tokens.insert(
         token.clone(),
         PendingConfirmToken {

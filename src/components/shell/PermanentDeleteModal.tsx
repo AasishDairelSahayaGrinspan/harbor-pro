@@ -61,7 +61,18 @@ export function PermanentDeleteModal({
       const history = await harborApi.getAuditHistory();
       setScanState({ auditHistory: history });
       if (res.failedCount > 0 && res.succeededCount === 0) {
-        toast.error(`Permanent delete failed for ${res.failedCount} item(s).`);
+        const firstErr = res.outcomes.find((o) => o.error)?.error;
+        toast.error(`Permanent delete failed for ${res.failedCount} item(s).`, {
+          description: firstErr ?? undefined,
+        });
+      } else if (res.failedCount > 0) {
+        const firstErr = res.outcomes.find((o) => o.error)?.error;
+        toast.info(
+          `Deleted ${res.succeededCount} item(s), ${res.failedCount} failed`,
+          {
+            description: `${formatBytes(res.reclaimedBytes)} freed permanently.${firstErr ? ` ${firstErr}` : ""}`,
+          },
+        );
       } else {
         toast.success(`Deleted ${res.succeededCount} item(s)`, {
           description: `${formatBytes(res.reclaimedBytes)} freed permanently.`,
@@ -93,6 +104,29 @@ export function PermanentDeleteModal({
             description={`${summary.itemCount} item(s) · ${formatBytes(summary.totalAllocatedBytes)} will bypass the Bin and cannot be restored.`}
           />
           <ModalBody className="flex flex-col gap-4">
+            {summary.items.length > 0 && (
+              <div className="rounded-xl border border-separator-border bg-background-secondary-default/50 p-3">
+                <div className="mb-1.5 text-caption-1-semibold text-text-secondary">
+                  Items to delete
+                </div>
+                <ul className="space-y-1 text-caption-1-regular">
+                  {summary.items.slice(0, 5).map((item) => (
+                    <li key={item.id} className="flex items-baseline justify-between gap-2">
+                      <span className="min-w-0 truncate text-text-primary">{item.name}</span>
+                      <span className="shrink-0 font-mono text-text-tertiary tabular-nums">
+                        {formatBytes(item.allocatedSize || item.logicalSize)}
+                      </span>
+                    </li>
+                  ))}
+                  {summary.items.length > 5 && (
+                    <li className="pt-0.5 text-text-tertiary">
+                      and {summary.items.length - 5} more item(s)…
+                    </li>
+                  )}
+                </ul>
+              </div>
+            )}
+
             {summary.blockedProtectedPaths.length > 0 && (
               <div className="flex items-start gap-2.5 rounded-xl border border-separator-border bg-status-yellow-background/50 p-3 text-body-2-regular text-status-yellow-text">
                 <RiShieldLine className="mt-0.5 size-4 shrink-0" aria-hidden />

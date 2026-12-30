@@ -78,6 +78,10 @@ impl Database {
                 allocated_size INTEGER NOT NULL,
                 updated_at_ms INTEGER NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_audit_items_batch_id ON audit_items(batch_id);
+            CREATE INDEX IF NOT EXISTS idx_audit_items_trash_path ON audit_items(trash_path);
+            CREATE INDEX IF NOT EXISTS idx_folder_sizes_updated_at ON folder_sizes(updated_at_ms DESC);
             "#,
         )?;
         Ok(())
@@ -247,25 +251,31 @@ impl Database {
     }
 
     pub fn mark_items_restored(&self, batch_id: &str, restored_ids: &[String]) -> Result<()> {
+        if restored_ids.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
+        let mut updated = 0usize;
         for id in restored_ids {
-            tx.execute(
-                "UPDATE audit_items SET restored = 1 WHERE id = ?1 AND batch_id = ?2",
+            updated += tx.execute(
+                "UPDATE audit_items SET restored = 1 WHERE id = ?1 AND batch_id = ?2 AND error IS NULL",
                 params![id, batch_id],
             )?;
         }
-        let remaining: i64 = tx.query_row(
-            "SELECT COUNT(*) FROM audit_items WHERE batch_id = ?1 AND error IS NULL AND restored = 0",
-            params![batch_id],
-            |row| row.get(0),
-        )?;
-        if remaining == 0 {
-            let now = Utc::now().timestamp_millis();
-            tx.execute(
-                "UPDATE audit_batches SET restored = 1, restored_at_ms = ?1 WHERE id = ?2",
-                params![now, batch_id],
+        if updated > 0 {
+            let remaining: i64 = tx.query_row(
+                "SELECT COUNT(*) FROM audit_items WHERE batch_id = ?1 AND error IS NULL AND restored = 0",
+                params![batch_id],
+                |row| row.get(0),
             )?;
+            if remaining == 0 {
+                let now = Utc::now().timestamp_millis();
+                tx.execute(
+                    "UPDATE audit_batches SET restored = 1, restored_at_ms = ?1 WHERE id = ?2",
+                    params![now, batch_id],
+                )?;
+            }
         }
         tx.commit()?;
         Ok(())

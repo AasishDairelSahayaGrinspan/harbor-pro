@@ -51,6 +51,41 @@ fn move_path_with_exdev_fallback(src: &Path, dst: &Path) -> std::io::Result<()> 
     }
 }
 
+/// Matches either the exact filename or macOS Finder collision suffixes
+/// (e.g. "report.txt" -> "report 2.txt" or "report 10.42.11 AM.txt"),
+/// without matching unrelated prefixes like "report_backup.txt".
+pub fn is_finder_trash_collision_name(original_name: &str, candidate_name: &str) -> bool {
+    if candidate_name == original_name {
+        return true;
+    }
+    let orig_path = Path::new(original_name);
+    let stem = orig_path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| original_name.to_string());
+    if stem.is_empty() {
+        return false;
+    }
+    let ext = orig_path
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy()))
+        .unwrap_or_default();
+    let Some(after_stem) = candidate_name.strip_prefix(&stem) else {
+        return false;
+    };
+    if !after_stem.starts_with(' ') {
+        return false;
+    }
+    if ext.is_empty() {
+        !after_stem.trim().is_empty()
+    } else {
+        after_stem
+            .strip_suffix(&ext)
+            .map(|mid| !mid.trim().is_empty())
+            .unwrap_or(false)
+    }
+}
+
 fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Option<PathBuf> {
     if let Some(tp) = known_trash {
         let p = PathBuf::from(tp);
@@ -65,23 +100,12 @@ fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Op
     if direct.exists() {
         return Some(direct);
     }
-    // Check Finder collision-renamed files in ~/.Trash (e.g. "foo 2.txt" or "foo 10.42.11 AM.txt")
-    let stem = original_path
-        .file_stem()
-        .map(|s| s.to_string_lossy().to_string())
-        .unwrap_or_else(|| fname.clone());
-    let ext = original_path
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy()))
-        .unwrap_or_default();
 
     let entries = std::fs::read_dir(&trash_dir).ok()?;
     let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
-        let matches = name == fname
-            || (name.starts_with(&stem) && (ext.is_empty() || name.ends_with(&ext)));
-        if matches {
+        if is_finder_trash_collision_name(&fname, &name) {
             if let Ok(m) = entry.metadata() {
                 if let Ok(mt) = m.modified() {
                     if best.as_ref().map(|(bt, _)| mt > *bt).unwrap_or(true) {
@@ -463,7 +487,11 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
 
     for raw in trash_paths {
         let tp = Path::new(raw);
-        let in_trash = tp.starts_with(&trash_dir) || tp.starts_with(&canon_trash);
+        let has_parent_dir = tp
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir));
+        let in_trash =
+            !has_parent_dir && (tp.starts_with(&trash_dir) || tp.starts_with(&canon_trash));
         if !in_trash || std::fs::symlink_metadata(tp).is_err() {
             errors.push(format!("Item not found in Bin: {}", raw));
             failed_count += 1;

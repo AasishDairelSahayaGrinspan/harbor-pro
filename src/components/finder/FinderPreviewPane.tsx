@@ -107,7 +107,7 @@ export function FinderPreviewPane({
     return () => {
       cancelled = true;
     };
-  }, [entry?.path, entry?.isDir, entry?.isSymlink, entry?.sizeIsEstimated]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [entry?.path, entry?.isDir, entry?.isSymlink, entry?.sizeIsEstimated, entry?.modifiedMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!entry) {
     return (

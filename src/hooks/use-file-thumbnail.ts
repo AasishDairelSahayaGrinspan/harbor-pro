@@ -55,7 +55,10 @@ export function useFileThumbnail(
       return;
     }
     if (thumbCache.has(cacheKey)) {
-      setUrl(thumbCache.get(cacheKey) ?? null);
+      const hit = thumbCache.get(cacheKey) ?? null;
+      thumbCache.delete(cacheKey);
+      thumbCache.set(cacheKey, hit);
+      setUrl(hit);
       return;
     }
 

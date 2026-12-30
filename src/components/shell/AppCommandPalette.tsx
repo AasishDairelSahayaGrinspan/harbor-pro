@@ -12,6 +12,7 @@ import {
   RiGalleryView2,
   RiGridLine,
   RiHardDrive2Line,
+  RiHistoryLine,
   RiHome5Line,
   RiImage2Line,
   RiLayoutBottomLine,
@@ -31,6 +32,7 @@ import {
   CommandPaletteItem,
   CommandPaletteSection,
 } from "@/components/base/command-palette/command-palette";
+import { baseName } from "@/lib/format";
 import { harborApi } from "@/lib/tauri";
 import { useHarborStore } from "@/store/useHarborStore";
 import type { VolumeInfo } from "@shared/types";
@@ -56,6 +58,7 @@ export function AppCommandPalette({
   const setShowPathBar = useHarborStore((s) => s.setFinderShowPathBar);
   const showStatusBar = useHarborStore((s) => s.finderShowStatusBar);
   const setShowStatusBar = useHarborStore((s) => s.setFinderShowStatusBar);
+  const recentFinderPaths = useHarborStore((s) => s.recentFinderPaths);
   const homeDir = useHarborStore((s) => s.homeDir);
   const volumes = useHarborStore((s) => s.volumes);
 
@@ -67,6 +70,22 @@ export function AppCommandPalette({
       onOpenChange={setOpen}
       placeholder="Jump to folder, Finder view, toggle, theme, or Pier tool…"
     >
+      {recentFinderPaths.length > 0 && (
+        <CommandPaletteSection title="Recent Folders">
+          {recentFinderPaths.map((rp) => (
+            <CommandPaletteItem
+              key={`recent-${rp}`}
+              id={`recent-${rp}`}
+              icon={RiHistoryLine}
+              description={rp}
+              onAction={() => navigateFinder(rp)}
+            >
+              {baseName(rp)}
+            </CommandPaletteItem>
+          ))}
+        </CommandPaletteSection>
+      )}
+
       <CommandPaletteSection title="Favorites">
         <CommandPaletteItem
           id="fav-recents"

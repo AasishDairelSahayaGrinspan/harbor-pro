@@ -7,11 +7,12 @@ use crate::scanner::ScanIndex;
 use anyhow::Result;
 use dashmap::DashMap;
 use rayon::prelude::*;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 use tauri::{AppHandle, Emitter};
@@ -19,6 +20,7 @@ use uuid::Uuid;
 
 const CHUNK_SIZE: usize = 16 * 1024;
 const STREAM_BUF: usize = 64 * 1024;
+const PROGRESS_STEP: u64 = 25;
 
 fn partial_blake3(path: &Path, file_size: u64) -> Option<String> {
     let mut f = File::open(path).ok()?;
@@ -64,7 +66,7 @@ pub fn find_duplicates_sync(
     job_id: String,
     index: &ScanIndex,
     min_size_bytes: u64,
-    on_progress: impl FnMut(DuplicateProgressEvent),
+    on_progress: impl Fn(DuplicateProgressEvent) + Sync,
 ) -> DuplicateScanResult {
     find_duplicates_sync_cancellable(job_id, index, min_size_bytes, None, on_progress)
 }
@@ -74,13 +76,13 @@ pub fn find_duplicates_sync_cancellable(
     index: &ScanIndex,
     min_size_bytes: u64,
     cancel_flag: Option<&AtomicBool>,
-    mut on_progress: impl FnMut(DuplicateProgressEvent),
+    on_progress: impl Fn(DuplicateProgressEvent) + Sync,
 ) -> DuplicateScanResult {
     let start = Instant::now();
     let min_sz = min_size_bytes.max(1);
     let cancelled = || cancel_flag.map(|f| f.load(Ordering::Relaxed)).unwrap_or(false);
 
-    let cancelled_result = |job_id: String, on_progress: &mut dyn FnMut(DuplicateProgressEvent)| {
+    let cancelled_result = |job_id: String, on_progress: &(dyn Fn(DuplicateProgressEvent) + Sync)| {
         on_progress(DuplicateProgressEvent {
             job_id: job_id.clone(),
             stage: DuplicateStage::Failed,
@@ -140,7 +142,7 @@ pub fn find_duplicates_sync_cancellable(
     });
 
     if cancelled() {
-        return cancelled_result(job_id, &mut on_progress);
+        return cancelled_result(job_id, &on_progress);
     }
 
     // Stage 2: Partial BLAKE3 (first/middle/last 16KB)
@@ -148,6 +150,8 @@ pub fn find_duplicates_sync_cancellable(
         .into_iter()
         .flat_map(|(_, ids)| ids)
         .collect();
+    let partial_total = partial_input.len() as u64;
+    let partial_done = AtomicU64::new(0);
     let partial_results: Vec<(String, usize)> = partial_input
         .par_iter()
         .filter_map(|&id| {
@@ -155,12 +159,25 @@ pub fn find_duplicates_sync_cancellable(
                 return None;
             }
             let n = &index.nodes[id];
-            partial_blake3(Path::new(&n.path), n.logical_size).map(|h| (h, id))
+            let res = partial_blake3(Path::new(&n.path), n.logical_size).map(|h| (h, id));
+            let done = partial_done.fetch_add(1, Ordering::Relaxed) + 1;
+            if done == partial_total || done % PROGRESS_STEP == 0 {
+                on_progress(DuplicateProgressEvent {
+                    job_id: job_id.clone(),
+                    stage: DuplicateStage::PartialBlake3,
+                    processed: done,
+                    total: partial_total,
+                    groups_found: 0,
+                    reclaimable_bytes: 0,
+                    message: format!("Partial hashing {} / {}", done, partial_total),
+                });
+            }
+            res
         })
         .collect();
 
     if cancelled() {
-        return cancelled_result(job_id, &mut on_progress);
+        return cancelled_result(job_id, &on_progress);
     }
 
     let mut by_partial: HashMap<String, Vec<usize>> = HashMap::new();
@@ -176,18 +193,20 @@ pub fn find_duplicates_sync_cancellable(
     on_progress(DuplicateProgressEvent {
         job_id: job_id.clone(),
         stage: DuplicateStage::PartialBlake3,
-        processed: full_input.len() as u64,
-        total: partial_input.len() as u64,
+        processed: partial_total,
+        total: partial_total,
         groups_found: 0,
         reclaimable_bytes: 0,
         message: format!("Partial hash narrowed to {} candidates", full_input.len()),
     });
 
     if cancelled() {
-        return cancelled_result(job_id, &mut on_progress);
+        return cancelled_result(job_id, &on_progress);
     }
 
     // Stage 3: Full streaming BLAKE3
+    let full_total = full_input.len() as u64;
+    let full_done = AtomicU64::new(0);
     let full_results: Vec<(String, usize)> = full_input
         .par_iter()
         .filter_map(|&id| {
@@ -195,12 +214,25 @@ pub fn find_duplicates_sync_cancellable(
                 return None;
             }
             let n = &index.nodes[id];
-            full_blake3(Path::new(&n.path)).map(|h| (h, id))
+            let res = full_blake3(Path::new(&n.path)).map(|h| (h, id));
+            let done = full_done.fetch_add(1, Ordering::Relaxed) + 1;
+            if done == full_total || done % PROGRESS_STEP == 0 {
+                on_progress(DuplicateProgressEvent {
+                    job_id: job_id.clone(),
+                    stage: DuplicateStage::FullBlake3,
+                    processed: done,
+                    total: full_total,
+                    groups_found: 0,
+                    reclaimable_bytes: 0,
+                    message: format!("Verifying full BLAKE3 {} / {}", done, full_total),
+                });
+            }
+            res
         })
         .collect();
 
     if cancelled() {
-        return cancelled_result(job_id, &mut on_progress);
+        return cancelled_result(job_id, &on_progress);
     }
 
     let mut by_full: HashMap<String, Vec<usize>> = HashMap::new();
@@ -235,7 +267,12 @@ pub fn find_duplicates_sync_cancellable(
         if files.len() < 2 {
             continue;
         }
-        files.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+        files.sort_by(|a, b| {
+            b.modified_ms
+                .cmp(&a.modified_ms)
+                .then_with(|| a.path.len().cmp(&b.path.len()))
+                .then_with(|| a.path.cmp(&b.path))
+        });
         for f in files.iter_mut().skip(1) {
             f.selected = true;
         }
@@ -324,21 +361,37 @@ pub fn apply_smart_selection(
                 .files
                 .iter()
                 .enumerate()
-                .max_by_key(|(_, f)| f.modified_ms)
+                .max_by(|(_, a), (_, b)| {
+                    a.modified_ms
+                        .cmp(&b.modified_ms)
+                        .then_with(|| Reverse(a.path.len()).cmp(&Reverse(b.path.len())))
+                        .then_with(|| Reverse(&a.path).cmp(&Reverse(&b.path)))
+                })
                 .map(|(i, _)| i)
                 .unwrap_or(0),
             SmartSelectionStrategy::KeepOldest => group
                 .files
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, f)| f.modified_ms)
+                .min_by(|(_, a), (_, b)| {
+                    a.modified_ms
+                        .cmp(&b.modified_ms)
+                        .then_with(|| a.path.len().cmp(&b.path.len()))
+                        .then_with(|| a.path.cmp(&b.path))
+                })
                 .map(|(i, _)| i)
                 .unwrap_or(0),
             SmartSelectionStrategy::KeepShortestPath => group
                 .files
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, f)| f.path.len())
+                .min_by(|(_, a), (_, b)| {
+                    a.path
+                        .len()
+                        .cmp(&b.path.len())
+                        .then_with(|| Reverse(a.modified_ms).cmp(&Reverse(b.modified_ms)))
+                        .then_with(|| a.path.cmp(&b.path))
+                })
                 .map(|(i, _)| i)
                 .unwrap_or(0),
         };

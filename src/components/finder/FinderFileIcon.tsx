@@ -66,7 +66,7 @@ function docBadgeMeta(ext: string): {
   if (["dmg", "pkg", "iso", "xip"].includes(e)) {
     return { label: e.toUpperCase(), barClass: "bg-status-yellow-background", textClass: "text-status-yellow-text" };
   }
-  if (["zip", "tar", "gz", "7z", "rar", "xz"].includes(e)) {
+  if (["zip", "tar", "gz", "tgz", "bz2", "7z", "rar", "xz"].includes(e)) {
     return { label: "ZIP", barClass: "bg-background-tertiary-default", textClass: "text-text-secondary" };
   }
   if (["ts", "tsx", "js", "jsx", "rs", "py", "go", "swift", "json", "toml", "yaml", "yml", "css", "html", "sh"].includes(e)) {
@@ -93,7 +93,7 @@ export function FinderFileIcon({
   selected = false,
   className,
 }: FinderFileIconProps) {
-  const isApp = entry.name.toLowerCase().endsWith(".app");
+  const isApp = entry.isDir && entry.name.toLowerCase().endsWith(".app");
   const showDetail = size >= 36;
   const showRiskBadge = size >= 28 && (entry.riskTier === "protected" || entry.riskTier === "safe");
   const wantsThumb =

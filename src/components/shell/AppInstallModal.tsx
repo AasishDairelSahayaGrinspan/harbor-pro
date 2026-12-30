@@ -53,7 +53,7 @@ export function AppInstallModal({
   onRefreshVolumes,
 }: {
   onCompleted: (auditBatchId?: string | null) => void;
-  onRefreshVolumes: () => void;
+  onRefreshVolumes: () => void | Promise<void>;
 }) {
   const sourcePath = useHarborStore((s) => s.appInstallPath);
   const close = useHarborStore((s) => s.closeAppInstall);
@@ -72,6 +72,8 @@ export function AppInstallModal({
   const [pkgLaunched, setPkgLaunched] = useState<string | null>(null);
 
   const keepMountedRef = useRef(false);
+  const onRefreshVolumesRef = useRef(onRefreshVolumes);
+  onRefreshVolumesRef.current = onRefreshVolumes;
 
   const userAppsPath =
     homeDir && homeDir !== "~" ? `${homeDir.replace(/\/+$/, "")}/Applications` : "~/Applications";
@@ -109,7 +111,7 @@ export function AppInstallModal({
           setSelectedAppPath(res.apps[0].sourcePath);
         }
         if (res.mountedByHarbor) {
-          onRefreshVolumes();
+          void onRefreshVolumesRef.current();
         }
       })
       .catch((err) => {
@@ -123,7 +125,7 @@ export function AppInstallModal({
     return () => {
       cancelled = true;
     };
-  }, [onRefreshVolumes, sourcePath]);
+  }, [sourcePath]);
 
   const selectedApp: AppBundleMeta | null =
     inspection?.apps.find((a) => a.sourcePath === selectedAppPath) ??

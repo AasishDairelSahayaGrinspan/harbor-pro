@@ -63,6 +63,7 @@ interface HarborState {
   finderIconSize: number;
   finderDualPane: boolean;
   finderClipboard: FinderClipboard | null;
+  recentFinderPaths: string[];
 
   commandPaletteOpen: boolean;
   inspectorEntry: FinderEntry | null;
@@ -101,6 +102,8 @@ interface HarborState {
   setFinderIconSize: (px: number) => void;
   setFinderDualPane: (v: boolean) => void;
   setFinderClipboard: (c: FinderClipboard | null) => void;
+  recordRecentFinderPath: (p: string) => void;
+  clearRecentFinderPaths: () => void;
   setCommandPaletteOpen: (open: boolean) => void;
   setInspectorEntry: (entry: FinderEntry | null) => void;
   openPermanentDelete: (
@@ -112,6 +115,16 @@ interface HarborState {
   closeAppInstall: () => void;
   openAppUninstall: (path: string) => void;
   closeAppUninstall: () => void;
+}
+
+function appendRecentPath(prev: string[], raw: string): string[] {
+  const p = raw.trim();
+  if (!p || p === "~" || p === "/" || p.startsWith("pier://") || p.startsWith("harbor://")) {
+    return prev;
+  }
+  const normalized = p.length > 1 ? p.replace(/\/+$/, "") : p;
+  if (prev[0] === normalized) return prev;
+  return [normalized, ...prev.filter((item) => item !== normalized)].slice(0, 8);
 }
 
 export const useHarborStore = create<HarborState>()(
@@ -155,6 +168,7 @@ export const useHarborStore = create<HarborState>()(
       finderIconSize: 64,
       finderDualPane: false,
       finderClipboard: null,
+      recentFinderPaths: [],
 
       commandPaletteOpen: false,
       inspectorEntry: null,
@@ -203,6 +217,7 @@ export const useHarborStore = create<HarborState>()(
         set((s) => ({
           finderPath: p,
           finderNavNonce: s.finderNavNonce + 1,
+          recentFinderPaths: appendRecentPath(s.recentFinderPaths, p),
         })),
       syncFinderPath: (p) => set({ finderPath: p }),
       navigateFinder: (p) =>
@@ -210,6 +225,7 @@ export const useHarborStore = create<HarborState>()(
           workspace: "finder",
           finderPath: p,
           finderNavNonce: s.finderNavNonce + 1,
+          recentFinderPaths: appendRecentPath(s.recentFinderPaths, p),
         })),
       bumpFinderRefresh: () =>
         set((s) => ({ finderRefreshNonce: s.finderRefreshNonce + 1 })),
@@ -220,6 +236,12 @@ export const useHarborStore = create<HarborState>()(
       setFinderIconSize: (px) => set({ finderIconSize: Math.max(40, Math.min(128, px)) }),
       setFinderDualPane: (v) => set({ finderDualPane: v }),
       setFinderClipboard: (c) => set({ finderClipboard: c }),
+      recordRecentFinderPath: (p) =>
+        set((s) => {
+          const next = appendRecentPath(s.recentFinderPaths, p);
+          return next === s.recentFinderPaths ? s : { recentFinderPaths: next };
+        }),
+      clearRecentFinderPaths: () => set({ recentFinderPaths: [] }),
       setCommandPaletteOpen: (open) => set({ commandPaletteOpen: open }),
       setInspectorEntry: (entry) => set({ inspectorEntry: entry }),
       openPermanentDelete: (summary, items) =>
@@ -250,6 +272,7 @@ export const useHarborStore = create<HarborState>()(
         finderDualPane: state.finderDualPane,
         themeMode: state.themeMode,
         customCleanupRules: state.customCleanupRules,
+        recentFinderPaths: state.recentFinderPaths,
       }),
     },
   ),

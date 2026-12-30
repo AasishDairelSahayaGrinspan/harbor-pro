@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { AnimatePresence, motion } from "motion/react";
 import {
@@ -113,9 +113,9 @@ export function FinderListView({
   };
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background-primary-default">
+    <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden bg-background-primary-default">
       {/* macOS Finder Column Header Bar — outside scroller for ScrollFade */}
-      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_164px_92px_124px] items-center border-b border-separator-border bg-background-primary-default px-3 py-1.5 text-caption-1-medium text-text-secondary select-none">
+      <div className="grid shrink-0 grid-cols-[minmax(0,1fr)_92px] @md:grid-cols-[minmax(0,1fr)_152px_92px] @2xl:grid-cols-[minmax(0,1fr)_164px_92px_124px] items-center border-b border-separator-border bg-background-primary-default px-3 py-1.5 text-caption-1-medium text-text-secondary select-none">
         <button
           type="button"
           onClick={() => onToggleSort("name")}
@@ -127,7 +127,7 @@ export function FinderListView({
         <button
           type="button"
           onClick={() => onToggleSort("modified")}
-          className="flex cursor-pointer items-center gap-1 border-e border-separator-border px-2.5 text-start transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+          className="hidden @md:flex cursor-pointer items-center gap-1 border-e border-separator-border px-2.5 text-start transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
         >
           <span>Date Modified</span>
           <SortCaret field="modified" />
@@ -135,7 +135,7 @@ export function FinderListView({
         <button
           type="button"
           onClick={() => onToggleSort("size")}
-          className="flex cursor-pointer items-center justify-end gap-1 border-e border-separator-border px-2.5 text-end transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+          className="flex cursor-pointer items-center justify-end gap-1 @2xl:border-e border-separator-border px-2.5 text-end transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
         >
           <SortCaret field="size" />
           <span>Size</span>
@@ -143,7 +143,7 @@ export function FinderListView({
         <button
           type="button"
           onClick={() => onToggleSort("kind")}
-          className="flex cursor-pointer items-center gap-1 ps-2.5 text-start transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
+          className="hidden @2xl:flex cursor-pointer items-center gap-1 ps-2.5 text-start transition-colors hover:text-text-primary outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring"
         >
           <span>Kind</span>
           <SortCaret field="kind" />
@@ -199,7 +199,7 @@ export function FinderListView({
                         e.dataTransfer.effectAllowed = "copyMove";
                       }}
                       onDragOver={(e) => {
-                        if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                        if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                         e.preventDefault();
                         e.stopPropagation();
                         e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -209,7 +209,7 @@ export function FinderListView({
                         if (dropTargetPath === entry.path) setDropTargetPath(null);
                       }}
                       onDrop={(e) => {
-                        if (!entry.isDir || !onDropOnFolder) return;
+                        if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                         const paths = readDraggedPaths(e.dataTransfer);
                         if (paths.length === 0) return;
                         e.preventDefault();
@@ -235,7 +235,7 @@ export function FinderListView({
                       }}
                       onDoubleClick={() => onDoubleClick(entry)}
                       className={cx(
-                        "grid cursor-default grid-cols-[minmax(0,1fr)_164px_92px_124px] items-center px-3 text-body-2-regular transition-colors duration-100 select-none",
+                        "grid cursor-default grid-cols-[minmax(0,1fr)_92px] @md:grid-cols-[minmax(0,1fr)_152px_92px] @2xl:grid-cols-[minmax(0,1fr)_164px_92px_124px] items-center px-3 text-body-2-regular transition-colors duration-100 select-none",
                         selected
                           ? "bg-accent-500 text-text-white"
                           : isEven
@@ -316,7 +316,7 @@ export function FinderListView({
                       {/* Date Modified */}
                       <span
                         className={cx(
-                          "truncate px-2.5 text-caption-1-regular",
+                          "hidden @md:inline truncate px-2.5 text-caption-1-regular",
                           selected ? "text-text-white/90" : "text-text-secondary",
                         )}
                       >
@@ -336,7 +336,7 @@ export function FinderListView({
                       {/* Kind */}
                       <span
                         className={cx(
-                          "truncate ps-2.5 text-caption-1-regular",
+                          "hidden @2xl:inline truncate ps-2.5 text-caption-1-regular",
                           selected ? "text-text-white/85" : "text-text-tertiary",
                         )}
                       >
@@ -434,7 +434,7 @@ export function FinderIconView({
                       e.dataTransfer.effectAllowed = "copyMove";
                     }}
                     onDragOver={(e) => {
-                      if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                      if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                       e.preventDefault();
                       e.stopPropagation();
                       e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -444,7 +444,7 @@ export function FinderIconView({
                       if (dropTargetPath === entry.path) setDropTargetPath(null);
                     }}
                     onDrop={(e) => {
-                      if (!entry.isDir || !onDropOnFolder) return;
+                      if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                       const paths = readDraggedPaths(e.dataTransfer);
                       if (paths.length === 0) return;
                       e.preventDefault();
@@ -603,7 +603,7 @@ function MillerColumnPanel({
                     e.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={(e) => {
-                    if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -613,7 +613,7 @@ function MillerColumnPanel({
                     if (dropTargetPath === entry.path) setDropTargetPath(null);
                   }}
                   onDrop={(e) => {
-                    if (!entry.isDir || !onDropOnFolder) return;
+                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                     const paths = readDraggedPaths(e.dataTransfer);
                     if (paths.length === 0) return;
                     e.preventDefault();
@@ -646,7 +646,7 @@ function MillerColumnPanel({
                       className={cx("size-2 shrink-0 rounded-full", tagColorDotClass(t.colorIndex))}
                     />
                   ))}
-                  {entry.isDir && (
+                  {entry.isDir && !isAppBundleEntry(entry) && (
                     <RiArrowRightSLine
                       className={cx(
                         "size-4 shrink-0 rtl:-scale-x-100",
@@ -866,8 +866,20 @@ export function FinderGalleryView({
   actions: FinderItemActions;
 }) {
   const heroEntry = activeEntry ?? entries[0] ?? null;
+  const filmstripId = useId();
+  const filmstripRef = useRef<HTMLDivElement>(null);
   const [preview, setPreview] = useState<FilePreviewPayload | null>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!heroEntry?.path || !filmstripRef.current) return;
+    const escaped =
+      typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(heroEntry.path)
+        : heroEntry.path.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const el = filmstripRef.current.querySelector<HTMLElement>(`[data-entry-path="${escaped}"]`);
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [heroEntry?.path]);
 
   useEffect(() => {
     if (!heroEntry || heroEntry.isDir || heroEntry.isSymlink) {
@@ -886,7 +898,7 @@ export function FinderGalleryView({
     return () => {
       cancelled = true;
     };
-  }, [heroEntry?.path]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [heroEntry?.path, heroEntry?.modifiedMs]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="flex min-h-0 flex-1 overflow-hidden bg-background-primary-default">
@@ -940,11 +952,14 @@ export function FinderGalleryView({
         </div>
 
         {/* Bottom horizontal Finder filmstrip with sliding spring selection ring */}
-        <div className="flex h-[108px] shrink-0 items-center gap-2 overflow-x-auto border-t border-separator-border bg-background-primary-default px-4 py-2">
+        <div
+          ref={filmstripRef}
+          className="flex h-[108px] shrink-0 items-center gap-2 overflow-x-auto border-t border-separator-border bg-background-primary-default px-4 py-2"
+        >
           {entries.map((entry) => {
+            const isHero = heroEntry?.path === entry.path;
             const selected =
-              selectedPaths.has(entry.path) ||
-              (selectedPaths.size === 0 && heroEntry?.path === entry.path);
+              selectedPaths.has(entry.path) || (selectedPaths.size === 0 && isHero);
             const isDropTarget = dropTargetPath === entry.path;
             return (
               <FinderContextMenu key={entry.path} entry={entry} actions={actions} inTrash={inTrash}>
@@ -956,7 +971,7 @@ export function FinderGalleryView({
                     e.dataTransfer.effectAllowed = "copyMove";
                   }}
                   onDragOver={(e) => {
-                    if (!entry.isDir || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
+                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder || !e.dataTransfer.types.includes(DRAG_MIME)) return;
                     e.preventDefault();
                     e.stopPropagation();
                     e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
@@ -966,7 +981,7 @@ export function FinderGalleryView({
                     if (dropTargetPath === entry.path) setDropTargetPath(null);
                   }}
                   onDrop={(e) => {
-                    if (!entry.isDir || !onDropOnFolder) return;
+                    if (!entry.isDir || isAppBundleEntry(entry) || !onDropOnFolder) return;
                     const paths = readDraggedPaths(e.dataTransfer);
                     if (paths.length === 0) return;
                     e.preventDefault();
@@ -978,6 +993,7 @@ export function FinderGalleryView({
                 >
                   <motion.button
                     type="button"
+                    data-entry-path={entry.path}
                     whileHover={{ y: -2 }}
                     whileTap={{ scale: 0.96 }}
                     onClick={(e) =>
@@ -988,12 +1004,13 @@ export function FinderGalleryView({
                     className={cx(
                       "relative flex h-[84px] w-[84px] shrink-0 cursor-default flex-col items-center justify-center gap-1 rounded-xl p-1.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-border-focus-ring",
                       !selected && "hover:bg-background-primary-hover",
+                      selected && !isHero && "border border-accent-500/60 bg-accent-50/70",
                       isDropTarget && "ring-2 ring-inset ring-accent-500",
                     )}
                   >
-                    {selected && (
+                    {isHero && (
                       <motion.span
-                        layoutId="gallery-filmstrip-active"
+                        layoutId={`gallery-filmstrip-active-${filmstripId}`}
                         transition={MAC_SPRING}
                         aria-hidden
                         className="pointer-events-none absolute inset-0 rounded-xl border border-accent-500 bg-accent-50 ring-2 ring-accent-500/25"

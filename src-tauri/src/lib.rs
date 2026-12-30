@@ -889,4 +889,196 @@ mod tests {
         let msg = res.unwrap_err().to_string();
         assert!(msg.contains("/Applications"), "Unexpected error: {}", msg);
     }
+
+    #[test]
+    fn db_audit_batch_roundtrip_and_restore_guards() {
+        let database = db::Database::open_in_memory().unwrap();
+        let batch = models::CleanupBatch {
+            id: "b1".into(),
+            timestamp_ms: 1_700_000_000_000,
+            mode: DeletionMode::MoveToTrash,
+            label: "Test batch".into(),
+            item_count: 3,
+            reclaimed_bytes: 300,
+            restored: false,
+            restored_at_ms: None,
+            items: vec![
+                models::AuditItemRecord {
+                    id: "i1".into(),
+                    batch_id: "b1".into(),
+                    original_path: "/tmp/a.txt".into(),
+                    trash_path: Some("/Users/me/.Trash/a.txt".into()),
+                    size_bytes: 100,
+                    risk_tier: RiskTier::Safe,
+                    restored: false,
+                    error: None,
+                },
+                models::AuditItemRecord {
+                    id: "i2".into(),
+                    batch_id: "b1".into(),
+                    original_path: "/tmp/b.txt".into(),
+                    trash_path: Some("/Users/me/.Trash/b.txt".into()),
+                    size_bytes: 200,
+                    risk_tier: RiskTier::Review,
+                    restored: false,
+                    error: None,
+                },
+                models::AuditItemRecord {
+                    id: "i3".into(),
+                    batch_id: "b1".into(),
+                    original_path: "/tmp/c.txt".into(),
+                    trash_path: None,
+                    size_bytes: 50,
+                    risk_tier: RiskTier::Safe,
+                    restored: false,
+                    error: Some("permission denied".into()),
+                },
+            ],
+        };
+        database.insert_audit_batch(&batch).unwrap();
+
+        let found = database.find_audit_original_for_trash("/Users/me/.Trash/a.txt");
+        assert_eq!(
+            found,
+            Some(("b1".into(), "i1".into(), "/tmp/a.txt".into()))
+        );
+
+        // Partial restore must NOT mark the batch restored
+        database.mark_items_restored("b1", &["i1".into()]).unwrap();
+        assert!(!database.get_audit_batch("b1").unwrap().unwrap().restored);
+
+        // Restoring the failed item ID must NOT mark the batch restored
+        database.mark_items_restored("b1", &["i3".into()]).unwrap();
+        assert!(!database.get_audit_batch("b1").unwrap().unwrap().restored);
+
+        // Restoring the final valid item marks the whole batch restored
+        database.mark_items_restored("b1", &["i2".into()]).unwrap();
+        assert!(database.get_audit_batch("b1").unwrap().unwrap().restored);
+        assert!(database.find_audit_original_for_trash("/Users/me/.Trash/a.txt").is_none());
+    }
+
+    #[test]
+    fn thumbs_png_magic_and_base64_vectors() {
+        assert_eq!(thumbs::encode_base64(b""), "");
+        assert_eq!(thumbs::encode_base64(b"f"), "Zg==");
+        assert_eq!(thumbs::encode_base64(b"fo"), "Zm8=");
+        assert_eq!(thumbs::encode_base64(b"foo"), "Zm9v");
+        assert_eq!(thumbs::encode_base64(b"foobar"), "Zm9vYmFy");
+
+        assert!(thumbs::is_valid_png_bytes(b"\x89PNG\r\n\x1a\n\x00\x00"));
+        assert!(!thumbs::is_valid_png_bytes(b""));
+        assert!(!thumbs::is_valid_png_bytes(b"not a png file"));
+    }
+
+    #[test]
+    fn executor_trash_collision_matching_rejects_unrelated_prefixes() {
+        assert!(executor::is_finder_trash_collision_name("report.txt", "report.txt"));
+        assert!(executor::is_finder_trash_collision_name("report.txt", "report 2.txt"));
+        assert!(executor::is_finder_trash_collision_name("report.txt", "report 10.42.11 AM.txt"));
+        assert!(executor::is_finder_trash_collision_name("Makefile", "Makefile 2"));
+        assert!(!executor::is_finder_trash_collision_name("report.txt", "report_backup.txt"));
+        assert!(!executor::is_finder_trash_collision_name("report.txt", "report2.txt"));
+        assert!(!executor::is_finder_trash_collision_name("report.txt", "report 2.pdf"));
+        assert!(!executor::is_finder_trash_collision_name("Makefile", "Makefile.bak"));
+    }
+
+    #[test]
+    fn executor_put_back_rejects_parent_dir_traversal() {
+        let database = Arc::new(db::Database::open_in_memory().unwrap());
+        let bad = if let Some(home) = dirs::home_dir() {
+            home.join(".Trash/../definitely_not_in_trash.txt")
+                .to_string_lossy()
+                .to_string()
+        } else {
+            "/tmp/.Trash/../definitely_not_in_trash.txt".to_string()
+        };
+        let res = executor::put_back_trash_items(&database, &[bad]).unwrap();
+        assert_eq!(res.restored_count, 0);
+        assert_eq!(res.failed_count, 1);
+        assert!(!res.errors.is_empty());
+    }
+
+    #[test]
+    fn duplicates_smart_selection_tie_breaks_deterministically_and_respects_protected() {
+        let group = models::DuplicateGroup {
+            id: "g1".into(),
+            hash: "abc".into(),
+            file_size: 1024,
+            reclaimable_bytes: 0,
+            files: vec![
+                models::DuplicateFile {
+                    id: "f1".into(),
+                    path: "/Users/me/deep/nested/folder/copy.bin".into(),
+                    name: "copy.bin".into(),
+                    size: 1024,
+                    allocated_size: 1024,
+                    modified_ms: 5000,
+                    selected: false,
+                    is_protected: false,
+                },
+                models::DuplicateFile {
+                    id: "f2".into(),
+                    path: "/Users/me/copy.bin".into(),
+                    name: "copy.bin".into(),
+                    size: 1024,
+                    allocated_size: 1024,
+                    modified_ms: 5000,
+                    selected: false,
+                    is_protected: false,
+                },
+                models::DuplicateFile {
+                    id: "f3".into(),
+                    path: "/Applications/Locked.app/Contents/copy.bin".into(),
+                    name: "copy.bin".into(),
+                    size: 1024,
+                    allocated_size: 1024,
+                    modified_ms: 9000,
+                    selected: false,
+                    is_protected: true,
+                },
+            ],
+        };
+
+        let newest = duplicates::apply_smart_selection(
+            vec![group.clone()],
+            SmartSelectionStrategy::KeepNewest,
+        );
+        // Protected file must never be selected for deletion
+        assert!(!newest[0].files[2].selected);
+        assert!(newest[0].files.iter().filter(|f| !f.selected).count() >= 1);
+
+        let oldest = duplicates::apply_smart_selection(
+            vec![group],
+            SmartSelectionStrategy::KeepOldest,
+        );
+        // Tie on modified_ms = 5000 must deterministically keep the shorter path (f2)
+        assert!(!oldest[0].files[1].selected);
+        assert!(oldest[0].files[0].selected);
+        assert!(!oldest[0].files[2].selected);
+    }
+
+    #[test]
+    fn preview_cleanup_prunes_expired_confirm_tokens() {
+        let tokens = DashMap::new();
+        let scans = DashMap::new();
+        tokens.insert(
+            "expired-token".to_string(),
+            cleaner::PendingConfirmToken {
+                token: "expired-token".to_string(),
+                expires_at_ms: 1,
+                allowed_paths: std::collections::HashSet::new(),
+            },
+        );
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("cache.tmp");
+        fs::write(&target, b"abc").unwrap();
+
+        let summary = cleaner::preview_cleanup(
+            &tokens,
+            &scans,
+            &[target.to_string_lossy().to_string()],
+        );
+        assert!(!tokens.contains_key("expired-token"));
+        assert!(tokens.contains_key(&summary.confirm_token));
+    }
 }
