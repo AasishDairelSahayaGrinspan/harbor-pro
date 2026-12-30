@@ -1,0 +1,68 @@
+name: macOS CI & Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Test & Build Harbor Pro (macOS)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build artifacts
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type-check and build frontend
+        run: pnpm run build
+
+      - name: Run Rust unit tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Build macOS .app bundle
+        run: pnpm tauri build --bundles app
+
+      - name: Ad-hoc sign and verify .app bundle
+        run: |
+          codesign --force --deep --sign - "src-tauri/target/release/bundle/macos/Harbor Pro.app"
+          codesign --verify --deep --strict "src-tauri/target/release/bundle/macos/Harbor Pro.app"
+
+      - name: Package Harbor Pro.app artifact
+        run: |
+          cd "src-tauri/target/release/bundle/macos"
+          ditto -c -k --sequesterRsrc --keepParent "Harbor Pro.app" "${{ github.workspace }}/Harbor-Pro-macOS.zip"
+
+      - name: Upload Harbor Pro.app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Harbor-Pro-macOS
+          path: Harbor-Pro-macOS.zip
+          retention-days: 14
