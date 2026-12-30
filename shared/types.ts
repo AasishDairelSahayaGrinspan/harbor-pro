@@ -238,6 +238,7 @@ export interface DuplicateScanResult {
   totalDuplicateFiles: number;
   totalReclaimableBytes: number;
   elapsedMs: number;
+  cancelled?: boolean;
   groups: DuplicateGroup[];
 }
 

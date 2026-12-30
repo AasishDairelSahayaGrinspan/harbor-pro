@@ -42,10 +42,12 @@ impl Database {
     }
 
     fn init_schema(&self) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.execute_batch(
             r#"
             PRAGMA journal_mode = WAL;
+            PRAGMA synchronous = NORMAL;
+            PRAGMA busy_timeout = 5000;
             PRAGMA foreign_keys = ON;
 
             CREATE TABLE IF NOT EXISTS audit_batches (
@@ -82,7 +84,7 @@ impl Database {
     }
 
     pub fn insert_audit_batch(&self, batch: &CleanupBatch) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
         let mode_str = match batch.mode {
             DeletionMode::MoveToTrash => "MoveToTrash",
@@ -128,7 +130,7 @@ impl Database {
     }
 
     pub fn list_audit_batches(&self) -> Result<Vec<CleanupBatch>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT id, timestamp_ms, mode, label, item_count, reclaimed_bytes, restored, restored_at_ms
              FROM audit_batches ORDER BY timestamp_ms DESC LIMIT 200",
@@ -188,7 +190,7 @@ impl Database {
     }
 
     pub fn get_audit_batch(&self, batch_id: &str) -> Result<Option<CleanupBatch>> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT id, timestamp_ms, mode, label, item_count, reclaimed_bytes, restored, restored_at_ms
              FROM audit_batches WHERE id = ?1",
@@ -245,7 +247,7 @@ impl Database {
     }
 
     pub fn mark_items_restored(&self, batch_id: &str, restored_ids: &[String]) -> Result<()> {
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
         for id in restored_ids {
             tx.execute(
@@ -273,7 +275,7 @@ impl Database {
         if entries.is_empty() {
             return Ok(());
         }
-        let mut conn = self.conn.lock().unwrap();
+        let mut conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let tx = conn.transaction()?;
         let now = Utc::now().timestamp_millis();
         {
@@ -289,12 +291,25 @@ impl Database {
                 stmt.execute(params![path, *logical as i64, *allocated as i64, now])?;
             }
         }
+        let total_rows: i64 =
+            tx.query_row("SELECT COUNT(*) FROM folder_sizes", [], |row| row.get(0))?;
+        if total_rows > 110_000 {
+            tx.execute(
+                "DELETE FROM folder_sizes
+                 WHERE path NOT IN (
+                   SELECT path FROM folder_sizes
+                   ORDER BY updated_at_ms DESC
+                   LIMIT 100000
+                 )",
+                [],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
 
     pub fn get_folder_size(&self, path: &str) -> Option<(u64, u64)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let normalized = if path.len() > 1 {
             path.trim_end_matches('/')
         } else {
@@ -313,7 +328,7 @@ impl Database {
         if paths.is_empty() {
             return out;
         }
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let Ok(mut stmt) = conn.prepare(
             "SELECT logical_size, allocated_size FROM folder_sizes WHERE path = ?1",
         ) else {
@@ -335,7 +350,7 @@ impl Database {
     }
 
     pub fn find_audit_original_for_trash(&self, trash_path: &str) -> Option<(String, String, String)> {
-        let conn = self.conn.lock().unwrap();
+        let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         conn.query_row(
             "SELECT batch_id, id, original_path
              FROM audit_items

@@ -574,4 +574,172 @@ mod tests {
         let resolved = thumbs::resolve_app_icon_icns(&app_dir);
         assert_eq!(resolved.as_deref(), Some(expected_icns.as_path()));
     }
+
+    #[test]
+    fn batch_rename_handles_chained_and_swapped_renames_without_data_loss() {
+        let dir = TempDir::new().unwrap();
+        let a = dir.path().join("item_01.txt");
+        let b = dir.path().join("item_02.txt");
+        fs::write(&a, b"first").unwrap();
+        fs::write(&b, b"second").unwrap();
+        let paths = vec![
+            a.to_string_lossy().to_string(),
+            b.to_string_lossy().to_string(),
+        ];
+
+        let res = finder::execute_batch_rename(
+            &paths,
+            &RenameRule::Sequential {
+                prefix: "item_".into(),
+                start: 2,
+                padding: 2,
+                suffix: String::new(),
+            },
+        );
+        assert_eq!(res.renamed_count, 2);
+        assert_eq!(res.failed_count, 0);
+        assert!(!dir.path().join("item_01.txt").exists());
+        assert_eq!(fs::read(dir.path().join("item_02.txt")).unwrap(), b"first");
+        assert_eq!(fs::read(dir.path().join("item_03.txt")).unwrap(), b"second");
+    }
+
+    #[test]
+    fn custom_cleanup_rules_respect_safe_and_review_tiers() {
+        let dir = TempDir::new().unwrap();
+        let safe_file = dir.path().join("safe_cache.tmp");
+        let review_file = dir.path().join("review_dump.bak");
+        fs::write(&safe_file, vec![b's'; 2048]).unwrap();
+        fs::write(&review_file, vec![b'r'; 4096]).unwrap();
+
+        let idx = scanner::scan_directory_sync(
+            "custom-rules-scan".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let rules = vec![
+            models::CustomCleanupRule {
+                id: "r-safe".into(),
+                name: "Temp files".into(),
+                pattern: "**/*.tmp".into(),
+                risk_tier: RiskTier::Safe,
+                min_age_days: None,
+                min_size_bytes: None,
+                enabled: true,
+            },
+            models::CustomCleanupRule {
+                id: "r-review".into(),
+                name: "Backup dumps".into(),
+                pattern: "**/*.bak".into(),
+                risk_tier: RiskTier::Review,
+                min_age_days: None,
+                min_size_bytes: None,
+                enabled: true,
+            },
+        ];
+
+        let report = cleaner::run_cleanup_classifier(&idx, &rules);
+        assert!(report.safe_count >= 1);
+        assert!(report.safe_bytes >= 2048);
+
+        let safe_group = report
+            .groups
+            .iter()
+            .find(|g| g.id == "custom-rules-safe")
+            .expect("custom-rules-safe group should exist");
+        assert_eq!(safe_group.risk_tier, RiskTier::Safe);
+        assert!(safe_group.items.iter().any(|i| i.name == "safe_cache.tmp" && i.auto_selected));
+
+        let review_group = report
+            .groups
+            .iter()
+            .find(|g| g.id == "custom-rules-review")
+            .expect("custom-rules-review group should exist");
+        assert_eq!(review_group.risk_tier, RiskTier::Review);
+        assert!(review_group.items.iter().any(|i| i.name == "review_dump.bak" && !i.auto_selected));
+    }
+
+    #[test]
+    fn natural_query_parser_respects_word_boundaries_and_sources() {
+        let q1 = finder::parse_natural_query("today_notes");
+        assert!(q1.max_age_days.is_none());
+        assert!(q1.text_terms.contains(&"today_notes".to_string()));
+
+        let q2 = finder::parse_natural_query("pdfs today from slack over 2 mb");
+        assert_eq!(q2.max_age_days, Some(1));
+        assert_eq!(q2.source_contains.as_deref(), Some("slack"));
+        assert_eq!(q2.min_size_bytes, Some(2 * 1_048_576));
+        assert!(q2.extensions.contains(&"pdf".to_string()));
+    }
+
+    #[test]
+    fn finder_identifies_app_bundles_as_application_kind() {
+        let tmp = TempDir::new().unwrap();
+        let contents = tmp.path().join("Sample.app/Contents");
+        fs::create_dir_all(&contents).unwrap();
+        fs::write(
+            contents.join("Info.plist"),
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict/></plist>",
+        )
+        .unwrap();
+
+        let res = finder::list_directory(
+            models::FinderListRequest {
+                path: tmp.path().to_string_lossy().to_string(),
+                scan_id: None,
+                query: None,
+                tag_color: None,
+                include_hidden: false,
+                recursive: Some(false),
+                sort_by: None,
+                sort_asc: None,
+                offset: None,
+                limit: None,
+            },
+            None,
+            None,
+        )
+        .unwrap();
+
+        let entry = res
+            .entries
+            .iter()
+            .find(|e| e.name == "Sample.app")
+            .expect("Sample.app entry should exist");
+        assert!(entry.is_dir);
+        assert_eq!(entry.extension, "app");
+        assert_eq!(entry.kind, "Application");
+    }
+
+    #[test]
+    fn duplicate_scan_cancellation_sets_cancelled_flag() {
+        let dir = TempDir::new().unwrap();
+        let payload = vec![b'd'; 2048];
+        fs::write(dir.path().join("copy_a.bin"), &payload).unwrap();
+        fs::write(dir.path().join("copy_b.bin"), &payload).unwrap();
+
+        let idx = scanner::scan_directory_sync(
+            "dup-cancel-scan".into(),
+            dir.path().to_path_buf(),
+            &ScanOptions::default(),
+            None,
+            None,
+        )
+        .unwrap();
+
+        let flag = std::sync::atomic::AtomicBool::new(true);
+        let res = duplicates::find_duplicates_sync_cancellable(
+            "cancel-job".into(),
+            &idx,
+            1024,
+            Some(&flag),
+            |_| {},
+        );
+        assert!(res.cancelled);
+        assert_eq!(res.total_groups, 0);
+        assert!(res.groups.is_empty());
+    }
 }

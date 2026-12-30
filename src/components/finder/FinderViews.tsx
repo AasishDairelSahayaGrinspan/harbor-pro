@@ -15,6 +15,7 @@ import { harborApi } from "@/lib/tauri";
 import {
   formatBytes,
   formatFinderDate,
+  isAppBundleEntry,
   isVirtualFinderPath,
   tagColorDotClass,
 } from "@/lib/format";
@@ -360,6 +361,7 @@ export function FinderIconView({
   entries,
   loading,
   selectedPaths,
+  activePath,
   renamingPath,
   renameDraft,
   onRenameDraftChange,
@@ -374,12 +376,23 @@ export function FinderIconView({
   iconSize,
 }: CommonViewProps & { iconSize: number }) {
   const fade = useScrollFade();
+  const gridRef = useRef<HTMLDivElement>(null);
   const [dropTargetPath, setDropTargetPath] = useState<string | null>(null);
   const tileWidth = Math.max(96, iconSize + 44);
+
+  useEffect(() => {
+    if (!activePath || !gridRef.current) return;
+    const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+      ? CSS.escape(activePath)
+      : activePath.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+    const el = gridRef.current.querySelector<HTMLElement>(`[data-entry-path="${escaped}"]`);
+    el?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [activePath]);
 
   return (
     <div className="relative min-h-0 flex-1 overflow-hidden bg-background-primary-default">
       <div
+        ref={gridRef}
         onScroll={fade.onScroll}
         onClick={(e) => {
           if (e.target === e.currentTarget) onClearSelection();
@@ -442,6 +455,7 @@ export function FinderIconView({
                   >
                     <motion.div
                       role="gridcell"
+                      data-entry-path={entry.path}
                       aria-selected={selected}
                       initial={idx < 28 ? { opacity: 0, y: 6, scale: 0.96 } : false}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
@@ -751,7 +765,7 @@ export function FinderColumnView({
       );
     }
 
-    if (entry.isDir && !isVirtualFinderPath(entry.path)) {
+    if (entry.isDir && !isAppBundleEntry(entry) && !isVirtualFinderPath(entry.path)) {
       try {
         const res = await harborApi.finderListDirectory({
           path: entry.path,
@@ -801,7 +815,7 @@ export function FinderColumnView({
             inTrash={inTrash}
             onPickEntry={(entry) => void handlePickInColumn(idx, entry)}
             onDoubleClick={(entry) => {
-              if (entry.isDir) onNavigate(entry.path);
+              if (entry.isDir && !isAppBundleEntry(entry)) onNavigate(entry.path);
               else actions.onOpen(entry);
             }}
             onDropOnFolder={onDropOnFolder}

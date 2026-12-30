@@ -8,6 +8,7 @@ use crate::models::{
 };
 use anyhow::{anyhow, Result};
 use chrono::Utc;
+use rayon::prelude::*;
 use std::collections::HashSet;
 use std::os::macos::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
@@ -49,6 +50,7 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
         return meta.st_size();
     }
     let mut total: u64 = 0;
+    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
     let mut stack = vec![path.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -65,6 +67,9 @@ pub fn dir_size_bytes(path: &Path) -> u64 {
             if m.is_dir() {
                 stack.push(p);
             } else {
+                if m.st_nlink() > 1 && !seen_inodes.insert((m.st_dev(), m.st_ino())) {
+                    continue;
+                }
                 total = total.saturating_add(m.st_size());
             }
         }
@@ -605,8 +610,43 @@ pub fn open_pkg_installer(path: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn find_app_leftovers(
-    library_root: &Path,
+type LibraryIndex = Vec<(&'static str, &'static str, PathBuf, String, String)>;
+
+const LIBRARY_SUBDIRS: &[(&str, &str)] = &[
+    ("Application Support", "Application Support"),
+    ("Caches", "Cache"),
+    ("Preferences", "Preferences"),
+    ("Containers", "Container"),
+    ("Group Containers", "Group Container"),
+    ("Saved Application State", "Saved State"),
+    ("Logs", "Logs"),
+    ("HTTPStorages", "HTTP Storage"),
+    ("WebKit", "WebKit Data"),
+    ("Application Scripts", "App Scripts"),
+];
+
+fn scan_library_index(library_root: &Path) -> LibraryIndex {
+    let mut entries_out = Vec::new();
+    for (subdir, kind_label) in LIBRARY_SUBDIRS {
+        let dir = library_root.join(subdir);
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let entry_path = entry.path();
+            if is_protected_path(&entry_path).is_some() {
+                continue;
+            }
+            let entry_name = entry.file_name().to_string_lossy().to_string();
+            let el = entry_name.to_ascii_lowercase();
+            entries_out.push((*subdir, *kind_label, entry_path, entry_name, el));
+        }
+    }
+    entries_out
+}
+
+fn find_app_leftovers_from_index(
+    index: &LibraryIndex,
     app_name: &str,
     bundle_id: Option<&str>,
 ) -> Vec<AppLeftoverItem> {
@@ -620,115 +660,87 @@ pub fn find_app_leftovers(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| s.len() >= 4);
 
-    let subdirs: &[(&str, &str)] = &[
-        ("Application Support", "Application Support"),
-        ("Caches", "Cache"),
-        ("Preferences", "Preferences"),
-        ("Containers", "Container"),
-        ("Group Containers", "Group Container"),
-        ("Saved Application State", "Saved State"),
-        ("Logs", "Logs"),
-        ("HTTPStorages", "HTTP Storage"),
-        ("WebKit", "WebKit Data"),
-        ("Application Scripts", "App Scripts"),
-    ];
-
     let mut seen = HashSet::new();
     let mut items = Vec::new();
 
-    for (subdir, kind_label) in subdirs {
-        let dir = library_root.join(subdir);
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
+    for (subdir, kind_label, entry_path, entry_name, el) in index {
+        let matched = match *subdir {
+            "Application Support" | "Logs" | "Caches" => {
+                let bid_match = bid_lower
+                    .as_deref()
+                    .map(|b| el == b || el.starts_with(&format!("{}.", b)))
+                    .unwrap_or(false);
+                let name_match = name_lower
+                    .as_deref()
+                    .map(|n| el == n)
+                    .unwrap_or(false);
+                bid_match || name_match
+            }
+            "Preferences" => {
+                let bid_match = bid_lower
+                    .as_deref()
+                    .map(|b| {
+                        el == &format!("{}.plist", b)
+                            || (el.starts_with(&format!("{}.", b)) && el.ends_with(".plist"))
+                    })
+                    .unwrap_or(false);
+                let name_match = bid_lower.is_none()
+                    && name_trim.len() >= 4
+                    && name_lower
+                        .as_deref()
+                        .map(|n| el == &format!("{}.plist", n))
+                        .unwrap_or(false);
+                bid_match || name_match
+            }
+            "Containers" | "WebKit" | "Application Scripts" => bid_lower
+                .as_deref()
+                .map(|b| el == b)
+                .unwrap_or(false),
+            "Group Containers" => bid_lower
+                .as_deref()
+                .filter(|b| b.len() >= 6)
+                .map(|b| el.ends_with(&format!(".{}", b)))
+                .unwrap_or(false),
+            "Saved Application State" => bid_lower
+                .as_deref()
+                .map(|b| el == &format!("{}.savedstate", b))
+                .unwrap_or(false),
+            "HTTPStorages" => bid_lower
+                .as_deref()
+                .map(|b| el == b || el == &format!("{}.binarycookies", b))
+                .unwrap_or(false),
+            _ => false,
         };
-        for entry in entries.flatten() {
-            let entry_path = entry.path();
-            if is_protected_path(&entry_path).is_some() {
-                continue;
-            }
-            let entry_name = entry.file_name().to_string_lossy().to_string();
-            let el = entry_name.to_ascii_lowercase();
 
-            let matched = match *subdir {
-                "Application Support" | "Logs" => {
-                    let bid_match = bid_lower
-                        .as_deref()
-                        .map(|b| el == b || el.starts_with(&format!("{}.", b)))
-                        .unwrap_or(false);
-                    let name_match = name_lower
-                        .as_deref()
-                        .map(|n| el == n)
-                        .unwrap_or(false);
-                    bid_match || name_match
-                }
-                "Caches" => {
-                    let bid_match = bid_lower
-                        .as_deref()
-                        .map(|b| el == b || el.starts_with(&format!("{}.", b)))
-                        .unwrap_or(false);
-                    let name_match = name_lower
-                        .as_deref()
-                        .map(|n| el == n)
-                        .unwrap_or(false);
-                    bid_match || name_match
-                }
-                "Preferences" => {
-                    let bid_match = bid_lower
-                        .as_deref()
-                        .map(|b| {
-                            el == format!("{}.plist", b)
-                                || (el.starts_with(&format!("{}.", b)) && el.ends_with(".plist"))
-                        })
-                        .unwrap_or(false);
-                    let name_match = bid_lower.is_none()
-                        && name_trim.len() >= 4
-                        && name_lower
-                            .as_deref()
-                            .map(|n| el == format!("{}.plist", n))
-                            .unwrap_or(false);
-                    bid_match || name_match
-                }
-                "Containers" | "WebKit" | "Application Scripts" => bid_lower
-                    .as_deref()
-                    .map(|b| el == b)
-                    .unwrap_or(false),
-                "Group Containers" => bid_lower
-                    .as_deref()
-                    .filter(|b| b.len() >= 6)
-                    .map(|b| el.ends_with(&format!(".{}", b)))
-                    .unwrap_or(false),
-                "Saved Application State" => bid_lower
-                    .as_deref()
-                    .map(|b| el == format!("{}.savedstate", b))
-                    .unwrap_or(false),
-                "HTTPStorages" => bid_lower
-                    .as_deref()
-                    .map(|b| el == b || el == format!("{}.binarycookies", b))
-                    .unwrap_or(false),
-                _ => false,
-            };
-
-            if !matched {
-                continue;
-            }
-            let path_str = entry_path.to_string_lossy().to_string();
-            if !seen.insert(path_str.clone()) {
-                continue;
-            }
-            let size_bytes = dir_size_bytes(&entry_path);
-            items.push(AppLeftoverItem {
-                id: path_str.clone(),
-                path: path_str,
-                name: entry_name,
-                kind: (*kind_label).to_string(),
-                size_bytes,
-                selected: true,
-            });
+        if !matched {
+            continue;
         }
+        let path_str = entry_path.to_string_lossy().to_string();
+        if !seen.insert(path_str.clone()) {
+            continue;
+        }
+        let size_bytes = dir_size_bytes(entry_path);
+        items.push(AppLeftoverItem {
+            id: path_str.clone(),
+            path: path_str,
+            name: entry_name.clone(),
+            kind: (*kind_label).to_string(),
+            size_bytes,
+            selected: true,
+        });
     }
 
     items.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
     items
+}
+
+pub fn find_app_leftovers(
+    library_root: &Path,
+    app_name: &str,
+    bundle_id: Option<&str>,
+) -> Vec<AppLeftoverItem> {
+    let index = scan_library_index(library_root);
+    find_app_leftovers_from_index(&index, app_name, bundle_id)
 }
 
 pub fn find_running_pids(app_path: &str) -> Vec<u32> {
@@ -905,10 +917,12 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
     if let Some(ref h) = home {
         roots.push(h.join("Applications"));
     }
-    let lib_root = home.as_ref().map(|h| h.join("Library"));
+    let library_index = home
+        .as_ref()
+        .map(|h| scan_library_index(&h.join("Library")));
 
     let mut seen = HashSet::new();
-    let mut apps = Vec::new();
+    let mut candidates: Vec<(PathBuf, String, u32, i64)> = Vec::new();
 
     for root in roots {
         let Ok(read) = std::fs::read_dir(&root) else {
@@ -934,22 +948,33 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
             if !seen.insert(path_str.clone()) {
                 continue;
             }
+            let st_flags = meta.st_flags();
+            let modified_ms = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as i64)
+                .unwrap_or(0);
+            candidates.push((p, path_str, st_flags, modified_ms));
+        }
+    }
 
-            let Ok(bm) = read_app_bundle_meta(&p) else {
-                continue;
-            };
+    let mut apps: Vec<InstalledAppInfo> = candidates
+        .into_par_iter()
+        .filter_map(|(p, path_str, st_flags, modified_ms)| {
+            let bm = read_app_bundle_meta(&p).ok()?;
             let bid_l = bm
                 .bundle_id
                 .as_deref()
                 .map(|s| s.to_ascii_lowercase())
                 .unwrap_or_default();
-            let is_sip = (meta.st_flags() & UF_RESTRICTED) != 0;
+            let is_sip = (st_flags & UF_RESTRICTED) != 0;
             let is_system_app = is_sip || bid_l.starts_with("com.apple.");
             let is_self = bid_l == "com.pier.app" || bid_l == "com.harborpro.app";
 
             let (leftovers_count, leftovers_bytes) = if !is_system_app {
-                if let Some(ref lr) = lib_root {
-                    let lo = find_app_leftovers(lr, &bm.name, bm.bundle_id.as_deref());
+                if let Some(ref index) = library_index {
+                    let lo = find_app_leftovers_from_index(index, &bm.name, bm.bundle_id.as_deref());
                     let b: u64 = lo.iter().map(|i| i.size_bytes).sum();
                     (lo.len(), b)
                 } else {
@@ -959,14 +984,7 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
                 (0, 0)
             };
 
-            let modified_ms = meta
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| d.as_millis() as i64)
-                .unwrap_or(0);
-
-            apps.push(InstalledAppInfo {
+            Some(InstalledAppInfo {
                 name: bm.name,
                 bundle_filename: bm.bundle_filename,
                 path: path_str,
@@ -980,9 +998,9 @@ pub fn list_installed_apps() -> Result<Vec<InstalledAppInfo>> {
                 modified_ms,
                 is_system_app,
                 is_self,
-            });
-        }
-    }
+            })
+        })
+        .collect();
 
     apps.sort_by(|a, b| b.total_size_bytes.cmp(&a.total_size_bytes));
     Ok(apps)

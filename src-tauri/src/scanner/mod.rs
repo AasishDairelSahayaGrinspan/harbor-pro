@@ -595,12 +595,9 @@ pub fn start_scan_job(
 
         match result {
             Ok(index) => {
-                // Keep memory bounded: evict older scans if more than 2 are cached
+                // Keep memory bounded: evict older scans if 2 or more are already cached
                 if scans.len() >= 2 {
-                    let old_keys: Vec<String> = scans.iter().map(|e| e.key().clone()).collect();
-                    for k in old_keys.into_iter().skip(1) {
-                        scans.remove(&k);
-                    }
+                    scans.clear();
                 }
                 let complete = ScanCompleteEvent {
                     job_id: jid_work.clone(),

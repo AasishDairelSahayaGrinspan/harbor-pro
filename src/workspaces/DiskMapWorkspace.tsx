@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
+  RiArrowUpLine,
   RiDatabase2Line,
   RiEyeLine,
+  RiFileCopyLine,
   RiFileList3Line,
   RiFolderOpenLine,
   RiHardDrive2Line,
@@ -19,6 +21,7 @@ import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcr
 import { Chip } from "@/components/base/badges/chip";
 import { Meter } from "@/components/base/meter/meter";
 import { Select, SelectItem } from "@/components/base/select/select";
+import { toast } from "@/components/base/toast/toast";
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
@@ -112,6 +115,7 @@ export function DiskMapWorkspace({
   const progress = useHarborStore((s) => s.scanProgress);
   const setScanState = useHarborStore((s) => s.setScanState);
   const navigateFinder = useHarborStore((s) => s.navigateFinder);
+  const setWorkspace = useHarborStore((s) => s.setWorkspace);
 
   const [inspectedBucket, setInspectedBucket] = useState<TreemapBucket | null>(null);
   const fade = useScrollFade();
@@ -224,6 +228,16 @@ export function DiskMapWorkspace({
             ))}
           </Select>
 
+          {treemap && treemap.reclaimableSafeBytes > 0 && !isScanning && (
+            <Button
+              variant="secondary"
+              size="small"
+              leadingIcon={RiSparklingLine}
+              onClick={() => setWorkspace("smart-clean")}
+            >
+              Clean Safe ({formatBytes(treemap.reclaimableSafeBytes)})
+            </Button>
+          )}
           {isScanning && scanJobId ? (
             <>
               <Button
@@ -302,10 +316,22 @@ export function DiskMapWorkspace({
 
           <StatCards stats={stats} variant="plain" />
 
-          {/* Interactive Light-Mode Treemap Card */}
+          {/* Interactive Semantic-Token Treemap Card */}
           <section className="rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-card">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-1 items-center gap-2">
+                {treemap && treemap.breadcrumbs.length > 1 && (
+                  <Button
+                    variant="ghost"
+                    size="xs"
+                    iconOnly
+                    leadingIcon={RiArrowUpLine}
+                    aria-label="Go up one folder"
+                    onClick={() =>
+                      onDrillDown(treemap.breadcrumbs[treemap.breadcrumbs.length - 2].id)
+                    }
+                  />
+                )}
                 {treemap && treemap.breadcrumbs.length > 0 ? (
                   <Breadcrumb aria-label="Folder path">
                     {treemap.breadcrumbs.map((crumb, idx) => (
@@ -453,6 +479,17 @@ export function DiskMapWorkspace({
                     </span>
                     {!inspectedBucket.isOtherBucket && (
                       <>
+                        <Button
+                          variant="ghost"
+                          size="xs"
+                          leadingIcon={RiFileCopyLine}
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(inspectedBucket.path);
+                            toast.success("Copied path");
+                          }}
+                        >
+                          Copy Path
+                        </Button>
                         <Button
                           variant="ghost"
                           size="xs"

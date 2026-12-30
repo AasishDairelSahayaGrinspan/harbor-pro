@@ -39,9 +39,10 @@ export function useFileThumbnail(
   path: string | null | undefined,
   maxSize: number,
   enabled = true,
+  mtimeMs?: number,
 ): string | null {
   const bucket = maxSize <= 64 ? 64 : maxSize <= 128 ? 128 : maxSize <= 256 ? 256 : 512;
-  const cacheKey = path ? `${path}::${bucket}` : null;
+  const cacheKey = path ? `${path}::${bucket}::${mtimeMs ?? 0}` : null;
 
   const [url, setUrl] = useState<string | null>(() => {
     if (!enabled || !cacheKey) return null;

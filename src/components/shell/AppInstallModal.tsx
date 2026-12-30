@@ -130,6 +130,19 @@ export function AppInstallModal({
     inspection?.apps[0] ??
     null;
 
+  const isExistingInScope = (app: AppBundleMeta, scope: "system" | "user"): boolean => {
+    if (!app.existingInstallPath) return false;
+    const norm = app.existingInstallPath.replace(/\/+$/, "");
+    const sysTarget = `/Applications/${app.bundleFilename}`;
+    if (scope === "system") return norm === sysTarget;
+    if (homeDir && homeDir !== "~") {
+      return norm === `${homeDir.replace(/\/+$/, "")}/Applications/${app.bundleFilename}`;
+    }
+    return norm !== sysTarget && norm.endsWith(`/Applications/${app.bundleFilename}`);
+  };
+  const existsInSelectedDest = selectedApp ? isExistingInScope(selectedApp, destScope) : false;
+  const existsInOtherDest = Boolean(selectedApp?.existingInstallPath && !existsInSelectedDest);
+
   const handleClose = () => {
     if (busy) return;
     const snap = inspection;
@@ -301,13 +314,18 @@ export function AppInstallModal({
                               v{app.version}
                             </Chip>
                           )}
-                          {app.existingInstallPath && (
-                            <Chip variant="caption" color="orange">
-                              {app.existingVersion
-                                ? `Replace v${app.existingVersion}`
-                                : "Already installed"}
-                            </Chip>
-                          )}
+                          {app.existingInstallPath && (() => {
+                            const inSelected = isExistingInScope(app, destScope);
+                            return (
+                              <Chip variant="caption" color={inSelected ? "orange" : "neutral"}>
+                                {inSelected
+                                  ? app.existingVersion
+                                    ? `Replace v${app.existingVersion}`
+                                    : "Already installed here"
+                                  : `Also in ${destScope === "system" ? "~/Applications" : "/Applications"}`}
+                              </Chip>
+                            );
+                          })()}
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-caption-1-regular text-text-tertiary">
                           {app.bundleId && (
@@ -345,14 +363,19 @@ export function AppInstallModal({
 
             {/* Options */}
             <div className="space-y-2.5 rounded-xl border border-separator-border bg-background-secondary-default/40 p-3">
-              {selectedApp?.existingInstallPath && (
+              {existsInSelectedDest && (
                 <Checkbox
                   size="sm"
                   isSelected={replaceExisting}
                   onChange={setReplaceExisting}
                 >
-                  Replace existing app (moves old version to Bin)
+                  Replace existing app in {destScope === "system" ? "/Applications" : "~/Applications"} (moves old version to Bin)
                 </Checkbox>
+              )}
+              {existsInOtherDest && selectedApp?.existingInstallPath && (
+                <div className="text-caption-1-regular text-text-secondary">
+                  Another copy exists at <span dir="ltr" className="font-mono">{selectedApp.existingInstallPath}</span>. Installing here keeps both copies.
+                </div>
               )}
               {inspection.mountedVolumePath && (
                 <Checkbox
@@ -426,7 +449,7 @@ export function AppInstallModal({
           <Button
             variant="primary"
             leadingIcon={RiDownload2Line}
-            disabled={busy || loading || (Boolean(selectedApp.existingInstallPath) && !replaceExisting)}
+            disabled={busy || loading || (existsInSelectedDest && !replaceExisting)}
             onClick={() => void handleInstall()}
           >
             {busy ? "Installing…" : `Install ${selectedApp.name}`}

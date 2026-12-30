@@ -33,5 +33,31 @@ export default defineConfig({
     target: ["es2022", "safari16"],
     minify: !process.env.TAURI_ENV_DEBUG ? "esbuild" : false,
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes("node_modules")) return undefined;
+          if (id.includes("/motion/") || id.includes("/framer-motion/")) return "vendor-motion";
+          if (
+            id.includes("react-aria-components") ||
+            id.includes("@react-aria") ||
+            id.includes("@react-stately")
+          ) {
+            return "vendor-aria";
+          }
+          if (id.includes("@remixicon/react")) return "vendor-icons";
+          if (
+            id.includes("/react/") ||
+            id.includes("/react-dom/") ||
+            id.includes("/scheduler/") ||
+            id.includes("/zustand/") ||
+            id.includes("@tanstack/react-virtual")
+          ) {
+            return "vendor-react";
+          }
+          return undefined;
+        },
+      },
+    },
   },
 });

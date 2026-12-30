@@ -57,6 +57,7 @@ export interface FinderItemActions {
   onInstallApp: (entry: FinderEntry) => void;
   onOpenPkgInstaller: (entry: FinderEntry) => void;
   onUninstallApp: (entry: FinderEntry) => void;
+  onShowPackageContents?: (entry: FinderEntry) => void;
 }
 
 export function FinderContextMenu({
@@ -88,6 +89,7 @@ export function FinderContextMenu({
         onAction={(key) => {
           const k = String(key);
           if (k === "open") actions.onOpen(entry);
+          else if (k === "show-package-contents" && actions.onShowPackageContents) actions.onShowPackageContents(entry);
           else if (k === "quick-look") actions.onQuickLook(entry);
           else if (k === "get-info") actions.onGetInfo(entry);
           else if (k === "mount-image") actions.onMountImage(entry);
@@ -116,6 +118,11 @@ export function FinderContextMenu({
         <ContextMenuItem id="open" icon={RiFolderOpenLine} shortcut="⌘O">
           Open
         </ContextMenuItem>
+        {isApp && actions.onShowPackageContents && (
+          <ContextMenuItem id="show-package-contents" icon={RiArchiveLine}>
+            Show Package Contents
+          </ContextMenuItem>
+        )}
         <ContextMenuItem id="quick-look" icon={RiEyeLine} shortcut="Space">
           Quick Look
         </ContextMenuItem>

@@ -23,7 +23,7 @@ interface FinderFileIconProps {
   entry: Pick<
     FinderEntry,
     "name" | "isDir" | "isSymlink" | "isAlias" | "extension" | "riskTier"
-  > & { path?: string };
+  > & { path?: string; modifiedMs?: number };
   size?: number;
   selected?: boolean;
   className?: string;
@@ -100,7 +100,7 @@ export function FinderFileIcon({
     Boolean(entry.path) &&
     ((isApp && size >= 16) ||
       (!entry.isDir && size >= 36 && THUMB_EXTS.has(entry.extension.toLowerCase())));
-  const thumb = useFileThumbnail(entry.path, Math.max(64, size * 2), wantsThumb);
+  const thumb = useFileThumbnail(entry.path, Math.max(64, size * 2), wantsThumb, entry.modifiedMs);
 
   return (
     <span

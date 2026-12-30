@@ -1,4 +1,4 @@
-use crate::cleaner::{classify_node_risk, is_protected_path};
+use crate::cleaner::{classify_node_risk_fast, is_protected_path};
 use crate::db::Database;
 use crate::macos::{get_finder_tags, get_where_froms, is_macos_alias};
 use crate::models::{
@@ -48,12 +48,12 @@ fn format_mode(mode: u32) -> String {
 
 #[derive(Default)]
 pub struct QueryFilter {
-    extensions: Vec<String>,
-    min_size_bytes: Option<u64>,
-    max_age_days: Option<i64>,
-    source_contains: Option<String>,
-    text_terms: Vec<String>,
-    chips: Vec<ParsedFilterChip>,
+    pub extensions: Vec<String>,
+    pub min_size_bytes: Option<u64>,
+    pub max_age_days: Option<i64>,
+    pub source_contains: Option<String>,
+    pub text_terms: Vec<String>,
+    pub chips: Vec<ParsedFilterChip>,
 }
 
 fn size_regex() -> &'static Regex {
@@ -114,6 +114,21 @@ fn type_regexes() -> &'static [(Vec<(&'static str, Regex)>, &'static [&'static s
     })
 }
 
+fn date_today_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\btoday\b").unwrap())
+}
+
+fn date_week_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b(?:last|past)\s+week\b").unwrap())
+}
+
+fn date_month_regex() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(r"\b(?:last|past)\s+month\b").unwrap())
+}
+
 /// Parses Harbor-style natural language queries like "pdfs from last week over 5 mb"
 pub fn parse_natural_query(query: &str) -> QueryFilter {
     let mut qf = QueryFilter::default();
@@ -144,34 +159,34 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
         consumed = consumed.replace(&cap[0], " ");
     }
 
-    // Date filter: "today", "last week", "last month"
-    if consumed.contains("today") {
+    // Date filter: "today", "last week", "last month" (word-boundary matched)
+    if let Some(m) = date_today_regex().find(&consumed.clone()) {
         qf.max_age_days = Some(1);
         qf.chips.push(ParsedFilterChip {
             id: "date-today".into(),
             kind: "date".into(),
             label: "Today".into(),
-            raw: "today".into(),
+            raw: m.as_str().to_string(),
         });
-        consumed = consumed.replace("today", " ");
-    } else if consumed.contains("last week") || consumed.contains("past week") {
+        consumed = date_today_regex().replace_all(&consumed, " ").to_string();
+    } else if let Some(m) = date_week_regex().find(&consumed.clone()) {
         qf.max_age_days = Some(7);
         qf.chips.push(ParsedFilterChip {
             id: "date-week".into(),
             kind: "date".into(),
             label: "Last 7 days".into(),
-            raw: "last week".into(),
+            raw: m.as_str().to_string(),
         });
-        consumed = consumed.replace("last week", " ").replace("past week", " ");
-    } else if consumed.contains("last month") || consumed.contains("past month") {
+        consumed = date_week_regex().replace_all(&consumed, " ").to_string();
+    } else if let Some(m) = date_month_regex().find(&consumed.clone()) {
         qf.max_age_days = Some(30);
         qf.chips.push(ParsedFilterChip {
             id: "date-month".into(),
             kind: "date".into(),
             label: "Last 30 days".into(),
-            raw: "last month".into(),
+            raw: m.as_str().to_string(),
         });
-        consumed = consumed.replace("last month", " ").replace("past month", " ");
+        consumed = date_month_regex().replace_all(&consumed, " ").to_string();
     }
 
     // Source filter: "from slack", "from chrome", "from gmail"
@@ -233,6 +248,9 @@ pub fn parse_natural_query(query: &str) -> QueryFilter {
 fn kind_label(is_dir: bool, is_symlink: bool, ext: &str) -> String {
     if is_symlink {
         return "Symlink".into();
+    }
+    if ext.eq_ignore_ascii_case("app") {
+        return "Application".into();
     }
     if is_dir {
         return "Folder".into();
@@ -303,7 +321,11 @@ fn build_finder_entry(
     let modified_ms = time_ms(meta.modified());
     let created_ms = time_ms(meta.created());
     let ext = if is_dir {
-        String::new()
+        path.extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.eq_ignore_ascii_case("app"))
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default()
     } else {
         path.extension()
             .and_then(|e| e.to_str())
@@ -324,7 +346,10 @@ fn build_finder_entry(
             return None;
         }
     }
-    let where_froms = if !is_dir && p_str.to_ascii_lowercase().contains("/downloads/") {
+    let where_froms = if !is_dir
+        && (query_filter.source_contains.is_some()
+            || p_str.to_ascii_lowercase().contains("/downloads/"))
+    {
         get_where_froms(&p_str)
     } else {
         Vec::new()
@@ -351,7 +376,7 @@ fn build_finder_entry(
         }
     }
 
-    let (risk_tier, risk_reason) = classify_node_risk(path, is_dir, size);
+    let (risk_tier, risk_reason) = classify_node_risk_fast(path, is_dir, size, meta.st_flags());
     let symlink_target = if is_symlink {
         std::fs::read_link(path)
             .ok()
@@ -422,6 +447,19 @@ pub fn list_directory(
                 }
             }
         }
+        let folder_known_total_size = if entries.len() <= 200 {
+            for entry in &mut entries {
+                if entry.is_dir && entry.size_is_estimated {
+                    let sz = crate::apps::dir_size_bytes(Path::new(&entry.path));
+                    entry.size = sz;
+                    entry.allocated_size = sz;
+                    entry.size_is_estimated = false;
+                }
+            }
+            Some(entries.iter().map(|e| e.allocated_size.max(e.size)).sum())
+        } else {
+            None
+        };
         let sort_by = req.sort_by.unwrap_or(SortField::Modified);
         let sort_asc = req.sort_asc.unwrap_or(false);
         sort_entries(&mut entries, sort_by, sort_asc);
@@ -435,7 +473,7 @@ pub fn list_directory(
             entries: paged,
             total_entries,
             parsed_chips: query_filter.chips,
-            folder_known_total_size: None,
+            folder_known_total_size,
         });
     }
 
@@ -594,7 +632,7 @@ pub fn list_directory(
     let dir_str = dir.to_string_lossy().to_string();
     let parent_path = dir.parent().map(|p| p.to_string_lossy().to_string());
 
-    let mut raw_items: Vec<(PathBuf, String)> = Vec::new();
+    let mut entries: Vec<FinderEntry> = Vec::new();
     let mut dir_paths_for_db: Vec<String> = Vec::new();
 
     if req.recursive == Some(true) && has_query {
@@ -604,16 +642,13 @@ pub fn list_directory(
                 matched_from_scan = true;
                 let mut stack = vec![root_id];
                 while let Some(nid) = stack.pop() {
-                    if raw_items.len() >= 500 {
+                    if entries.len() >= 500 {
                         break;
                     }
                     let node = &idx.nodes[nid];
                     if nid != root_id {
                         let np = PathBuf::from(&node.path);
-                        if node.is_dir {
-                            dir_paths_for_db.push(node.path.clone());
-                        }
-                        if build_finder_entry(
+                        if let Some(entry) = build_finder_entry(
                             &np,
                             node.name.clone(),
                             scan_index,
@@ -622,10 +657,11 @@ pub fn list_directory(
                             req.tag_color,
                             now_ms,
                             req.include_hidden,
-                        )
-                        .is_some()
-                        {
-                            raw_items.push((np, node.name.clone()));
+                        ) {
+                            if entry.is_dir && entry.size_is_estimated {
+                                dir_paths_for_db.push(entry.path.clone());
+                            }
+                            entries.push(entry);
                         }
                     }
                     for &cid in &node.children {
@@ -643,7 +679,7 @@ pub fn list_directory(
                 .sort(false);
             let mut visited = 0usize;
             for entry in walker.into_iter().flatten() {
-                if visited >= 5000 || raw_items.len() >= 500 {
+                if visited >= 5000 || entries.len() >= 500 {
                     break;
                 }
                 let p = entry.path();
@@ -652,26 +688,44 @@ pub fn list_directory(
                 }
                 visited += 1;
                 let name = entry.file_name().to_string_lossy().to_string();
-                if build_finder_entry(
+                if let Some(built) = build_finder_entry(
                     &p,
-                    name.clone(),
+                    name,
                     scan_index,
                     None,
                     &query_filter,
                     req.tag_color,
                     now_ms,
                     req.include_hidden,
-                )
-                .is_some()
-                {
-                    if entry.file_type().is_dir() {
-                        dir_paths_for_db.push(p.to_string_lossy().to_string());
+                ) {
+                    if built.is_dir && built.size_is_estimated {
+                        dir_paths_for_db.push(built.path.clone());
                     }
-                    raw_items.push((p, name));
+                    entries.push(built);
+                }
+            }
+        }
+        if let Some(d) = db {
+            if !dir_paths_for_db.is_empty() {
+                let db_sizes = d.get_folder_sizes_batch(&dir_paths_for_db);
+                for entry in &mut entries {
+                    if entry.is_dir && entry.size_is_estimated {
+                        let norm = if entry.path.len() > 1 {
+                            entry.path.trim_end_matches('/')
+                        } else {
+                            entry.path.as_str()
+                        };
+                        if let Some(&(log_sz, alloc_sz)) = db_sizes.get(norm) {
+                            entry.size = log_sz;
+                            entry.allocated_size = alloc_sz;
+                            entry.size_is_estimated = false;
+                        }
+                    }
                 }
             }
         }
     } else {
+        let mut raw_items: Vec<(PathBuf, String)> = Vec::new();
         let read = std::fs::read_dir(&dir)
             .map_err(|e| anyhow!("Cannot read {}: {}", normalized, e))?;
         for item in read.flatten() {
@@ -682,23 +736,20 @@ pub fn list_directory(
             }
             raw_items.push((path, name));
         }
-    }
-
-    let db_sizes = db.map(|d| d.get_folder_sizes_batch(&dir_paths_for_db));
-
-    let mut entries = Vec::new();
-    for (path, name) in raw_items {
-        if let Some(entry) = build_finder_entry(
-            &path,
-            name,
-            scan_index,
-            db_sizes.as_ref(),
-            &query_filter,
-            req.tag_color,
-            now_ms,
-            req.include_hidden,
-        ) {
-            entries.push(entry);
+        let db_sizes = db.map(|d| d.get_folder_sizes_batch(&dir_paths_for_db));
+        for (path, name) in raw_items {
+            if let Some(entry) = build_finder_entry(
+                &path,
+                name,
+                scan_index,
+                db_sizes.as_ref(),
+                &query_filter,
+                req.tag_color,
+                now_ms,
+                req.include_hidden,
+            ) {
+                entries.push(entry);
+            }
         }
     }
 
@@ -938,18 +989,89 @@ pub fn execute_batch_rename(paths: &[String], rule: &RenameRule) -> RenameResult
         };
     }
 
+    let changed_indices: Vec<usize> = preview
+        .items
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, item)| item.changed.then_some(idx))
+        .collect();
+    if changed_indices.is_empty() {
+        return RenameResult {
+            renamed_count: 0,
+            failed_count: 0,
+            errors: Vec::new(),
+            preview,
+        };
+    }
+
+    // Detect chained or swapped renames (e.g. a->b, b->a or 1->2, 2->3) case-insensitively for APFS
+    let orig_set: HashSet<String> = changed_indices
+        .iter()
+        .map(|&idx| preview.items[idx].original_path.to_ascii_lowercase())
+        .collect();
+    let needs_staging = changed_indices.iter().any(|&idx| {
+        let item = &preview.items[idx];
+        let new_l = item.new_path.to_ascii_lowercase();
+        new_l != item.original_path.to_ascii_lowercase() && orig_set.contains(&new_l)
+    });
+
     let mut renamed = 0usize;
     let mut failed = 0usize;
     let mut errors = Vec::new();
-    for item in &preview.items {
-        if !item.changed {
-            continue;
+
+    if needs_staging {
+        let batch_tag = uuid::Uuid::new_v4().simple().to_string();
+        let mut staged: Vec<(usize, PathBuf)> = Vec::with_capacity(changed_indices.len());
+        let mut stage_failed = false;
+
+        for (seq, &item_idx) in changed_indices.iter().enumerate() {
+            let item = &preview.items[item_idx];
+            let orig = Path::new(&item.original_path);
+            let parent = orig.parent().unwrap_or_else(|| Path::new("."));
+            let temp = parent.join(format!(".pier-batch-{}-{}", batch_tag, seq));
+            match std::fs::rename(orig, &temp) {
+                Ok(()) => staged.push((item_idx, temp)),
+                Err(e) => {
+                    errors.push(format!("{}: {}", item.original_name, e));
+                    stage_failed = true;
+                    break;
+                }
+            }
         }
-        match std::fs::rename(&item.original_path, &item.new_path) {
-            Ok(()) => renamed += 1,
-            Err(e) => {
-                failed += 1;
-                errors.push(format!("{}: {}", item.original_name, e));
+
+        if stage_failed {
+            // Roll back any items already moved to temp paths
+            for (item_idx, temp) in staged.into_iter().rev() {
+                let _ = std::fs::rename(&temp, &preview.items[item_idx].original_path);
+            }
+            return RenameResult {
+                renamed_count: 0,
+                failed_count: changed_indices.len(),
+                errors,
+                preview,
+            };
+        }
+
+        for (item_idx, temp) in staged {
+            let item = &preview.items[item_idx];
+            match std::fs::rename(&temp, &item.new_path) {
+                Ok(()) => renamed += 1,
+                Err(e) => {
+                    let _ = std::fs::rename(&temp, &item.original_path);
+                    failed += 1;
+                    errors.push(format!("{}: {}", item.original_name, e));
+                }
+            }
+        }
+    } else {
+        for &item_idx in &changed_indices {
+            let item = &preview.items[item_idx];
+            match std::fs::rename(&item.original_path, &item.new_path) {
+                Ok(()) => renamed += 1,
+                Err(e) => {
+                    failed += 1;
+                    errors.push(format!("{}: {}", item.original_name, e));
+                }
             }
         }
     }
@@ -1521,6 +1643,7 @@ pub fn get_path_size(path: &str) -> Result<PathSizeResult> {
     let mut logical_bytes = 0u64;
     let mut allocated_bytes = 0u64;
     let mut file_count = 0u64;
+    let mut seen_inodes: HashSet<(u64, u64)> = HashSet::new();
     let walker = WalkDir::new(p)
         .skip_hidden(false)
         .follow_links(false)
@@ -1534,6 +1657,9 @@ pub fn get_path_size(path: &str) -> Result<PathSizeResult> {
             continue;
         };
         if !m.is_dir() && !entry.file_type().is_symlink() {
+            if m.st_nlink() > 1 && !seen_inodes.insert((m.st_dev(), m.st_ino())) {
+                continue;
+            }
             logical_bytes = logical_bytes.saturating_add(m.st_size());
             allocated_bytes = allocated_bytes.saturating_add(m.st_blocks() * 512);
             file_count += 1;

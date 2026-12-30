@@ -131,7 +131,7 @@ pub fn get_treemap_buckets(
 }
 
 #[tauri::command]
-pub fn run_cleanup_classifier(
+pub async fn run_cleanup_classifier(
     state: State<'_, AppState>,
     scan_id: String,
     custom_rules: Option<Vec<CustomCleanupRule>>,
@@ -139,23 +139,26 @@ pub fn run_cleanup_classifier(
     let idx = state
         .scans
         .get(&scan_id)
-        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?;
-    Ok(cleaner::run_cleanup_classifier(
-        &idx,
-        &custom_rules.unwrap_or_default(),
-    ))
+        .ok_or_else(|| format!("Scan '{}' not found", scan_id))?
+        .clone();
+    let rules = custom_rules.unwrap_or_default();
+    tauri::async_runtime::spawn_blocking(move || cleaner::run_cleanup_classifier(&idx, &rules))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn preview_cleanup(
+pub async fn preview_cleanup(
     state: State<'_, AppState>,
     paths: Vec<String>,
 ) -> Result<DryRunSummary, String> {
-    Ok(cleaner::preview_cleanup(
-        &state.confirm_tokens,
-        &state.scans,
-        &paths,
-    ))
+    let confirm_tokens = state.confirm_tokens.clone();
+    let scans = state.scans.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        cleaner::preview_cleanup(&confirm_tokens, &scans, &paths)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -197,12 +200,18 @@ pub fn apply_smart_selection(
 }
 
 #[tauri::command]
-pub fn execute_cleanup(
+pub async fn execute_cleanup(
     state: State<'_, AppState>,
     request: CleanupExecutionRequest,
 ) -> Result<CleanupResult, String> {
-    executor::execute_cleanup(&state.db, &state.confirm_tokens, request)
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    let confirm_tokens = state.confirm_tokens.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        executor::execute_cleanup(&db, &confirm_tokens, request)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -211,11 +220,15 @@ pub fn get_audit_history(state: State<'_, AppState>) -> Result<Vec<CleanupBatch>
 }
 
 #[tauri::command]
-pub fn restore_from_trash(
+pub async fn restore_from_trash(
     state: State<'_, AppState>,
     batch_id: String,
 ) -> Result<RestoreResult, String> {
-    executor::restore_from_trash(&state.db, &batch_id).map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || executor::restore_from_trash(&db, &batch_id))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -259,8 +272,10 @@ pub fn set_finder_tags(path: String, tags: Vec<FinderTag>) -> Result<(), String>
 }
 
 #[tauri::command]
-pub fn get_disk_volumes() -> Vec<VolumeInfo> {
-    macos::get_disk_volumes()
+pub async fn get_disk_volumes() -> Result<Vec<VolumeInfo>, String> {
+    tauri::async_runtime::spawn_blocking(macos::get_disk_volumes)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -271,7 +286,7 @@ pub fn get_home_dir() -> String {
 }
 
 #[tauri::command]
-pub fn finder_list_directory(
+pub async fn finder_list_directory(
     state: State<'_, AppState>,
     request: FinderListRequest,
 ) -> Result<FinderListResponse, String> {
@@ -279,8 +294,13 @@ pub fn finder_list_directory(
         .scan_id
         .as_ref()
         .and_then(|id| state.scans.get(id).map(|r| r.clone()));
-    finder::list_directory(request, idx.as_deref(), Some(state.db.as_ref()))
-        .map_err(|e| e.to_string())
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        finder::list_directory(request, idx.as_deref(), Some(db.as_ref()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -294,8 +314,14 @@ pub fn batch_rename_execute(paths: Vec<String>, rule: RenameRule) -> RenameResul
 }
 
 #[tauri::command]
-pub fn finder_move_items(sources: Vec<String>, target_dir: String) -> Result<usize, String> {
-    finder::move_items(&sources, &target_dir).map_err(|e| e.to_string())
+pub async fn finder_move_items(
+    sources: Vec<String>,
+    target_dir: String,
+) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::move_items(&sources, &target_dir))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -340,13 +366,19 @@ pub fn finder_rename_item(path: String, new_name: String) -> Result<String, Stri
 }
 
 #[tauri::command]
-pub fn finder_duplicate_items(sources: Vec<String>) -> Result<Vec<String>, String> {
-    finder::duplicate_items(&sources).map_err(|e| e.to_string())
+pub async fn finder_duplicate_items(sources: Vec<String>) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::duplicate_items(&sources))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub fn finder_read_preview(path: String) -> Result<FilePreviewPayload, String> {
-    finder::read_file_preview(&path).map_err(|e| e.to_string())
+pub async fn finder_read_preview(path: String) -> Result<FilePreviewPayload, String> {
+    tauri::async_runtime::spawn_blocking(move || finder::read_file_preview(&path))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

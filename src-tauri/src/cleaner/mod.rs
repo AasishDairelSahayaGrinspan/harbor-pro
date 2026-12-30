@@ -230,7 +230,8 @@ pub fn run_cleanup_classifier(
         .collect();
 
     let mut groups_map: HashMap<&'static str, Vec<CleanupItem>> = HashMap::new();
-    let mut custom_items: Vec<CleanupItem> = Vec::new();
+    let mut custom_safe_items: Vec<CleanupItem> = Vec::new();
+    let mut custom_review_items: Vec<CleanupItem> = Vec::new();
 
     // Top-down traversal guarantees parent-before-child ordering in O(N) without subtree string scans.
     let mut stack: Vec<usize> = Vec::with_capacity(256);
@@ -245,15 +246,19 @@ pub fn run_cleanup_classifier(
 
         let p = Path::new(&node.path);
         // Skip entries that were already deleted since the scan ran
-        if std::fs::symlink_metadata(p).is_err() {
+        let Ok(meta) = std::fs::symlink_metadata(p) else {
             continue;
-        }
+        };
         let lower = node.path.to_ascii_lowercase();
         let name_l = node.name.to_ascii_lowercase();
         let size = node.allocated_size.max(node.logical_size);
         let age = age_days_from_ms(node.modified_ms, now_ms);
 
-        if let Some(reason) = is_protected_path(p) {
+        let protected_reason = check_protected_string(p).or_else(|| {
+            ((meta.st_flags() & UF_RESTRICTED) != 0)
+                .then(|| "SIP-restricted (UF_RESTRICTED) item".into())
+        });
+        if let Some(reason) = protected_reason {
             let prot_vec = groups_map.entry("protected-system").or_default();
             if prot_vec.len() < 40 && (node.is_dir || size > 10 * 1024 * 1024) {
                 prot_vec.push(CleanupItem {
@@ -282,11 +287,16 @@ pub fn run_cleanup_classifier(
                 let age_ok = rule.min_age_days.map(|d| age >= d).unwrap_or(true);
                 let size_ok = rule.min_size_bytes.map(|b| size >= b).unwrap_or(true);
                 if age_ok && size_ok {
-                    custom_items.push(CleanupItem {
+                    let is_safe = rule.risk_tier == RiskTier::Safe;
+                    let item = CleanupItem {
                         id: Uuid::new_v4().to_string(),
                         path: node.path.clone(),
                         name: node.name.clone(),
-                        category: "custom-rules".into(),
+                        category: if is_safe {
+                            "custom-rules-safe".into()
+                        } else {
+                            "custom-rules-review".into()
+                        },
                         risk_tier: rule.risk_tier,
                         reason: format!("Matched rule: {}", rule.name),
                         logical_size: node.logical_size,
@@ -294,9 +304,14 @@ pub fn run_cleanup_classifier(
                         file_count: node.file_count,
                         modified_ms: node.modified_ms,
                         age_days: age,
-                        auto_selected: rule.risk_tier == RiskTier::Safe,
+                        auto_selected: is_safe,
                         source_hint: None,
-                    });
+                    };
+                    if is_safe {
+                        custom_safe_items.push(item);
+                    } else {
+                        custom_review_items.push(item);
+                    }
                     matched_custom = true;
                     break;
                 }
@@ -550,8 +565,11 @@ pub fn run_cleanup_classifier(
         }
     }
 
-    if !custom_items.is_empty() {
-        groups_map.insert("custom-rules", custom_items);
+    if !custom_safe_items.is_empty() {
+        groups_map.insert("custom-rules-safe", custom_safe_items);
+    }
+    if !custom_review_items.is_empty() {
+        groups_map.insert("custom-rules-review", custom_review_items);
     }
 
     let meta: &[(&str, &str, &str, RiskTier)] = &[
@@ -560,7 +578,8 @@ pub fn run_cleanup_classifier(
         ("xcode-derived", "Xcode DerivedData & Simulators", "Compiled intermediates & simulator caches", RiskTier::Safe),
         ("node-modules", "Node.js Dependencies", "Project node_modules folders reinstallable from lockfiles", RiskTier::Safe),
         ("build-outputs", "Build Outputs & Virtual Envs", "Rust target/, .next, .gradle, and .venv folders", RiskTier::Safe),
-        ("custom-rules", "Custom Rules", "Items matching custom cleanup rules", RiskTier::Review),
+        ("custom-rules-safe", "Custom Safe Rules", "Items matching your Safe custom cleanup rules", RiskTier::Safe),
+        ("custom-rules-review", "Custom Review Rules", "Items matching your Review custom cleanup rules", RiskTier::Review),
         ("old-downloads", "Stale Downloads (30+ days)", "Older files sitting in ~/Downloads", RiskTier::Review),
         ("installers", "Installers & Disk Images", ".dmg, .pkg, .iso, and .xip files", RiskTier::Review),
         ("large-videos", "Large Videos (>500 MB)", "High-bitrate movies and recordings", RiskTier::Review),

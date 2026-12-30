@@ -22,8 +22,10 @@ import type { RenamePreview, RenameRule } from "@shared/types";
 
 export function FinderWorkspace({
   onTriggerScan,
+  isActiveWorkspace = true,
 }: {
   onTriggerScan: (targetPath: string) => void;
+  isActiveWorkspace?: boolean;
 }) {
   const homeDir = useHarborStore((s) => s.homeDir);
   const storeFinderPath = useHarborStore((s) => s.finderPath);
@@ -132,7 +134,7 @@ export function FinderWorkspace({
           initialPath={storeFinderPath || homeDir}
           externalPath={storeFinderPath}
           externalNavNonce={finderNavNonce}
-          isActivePane={!dualPane || activePane === "left"}
+          isActivePane={isActiveWorkspace && (!dualPane || activePane === "left")}
           showWindowChromeControls
           otherPanePath={dualPane ? rightPath : null}
           onFocusPane={() => setActivePane("left")}
@@ -157,7 +159,7 @@ export function FinderWorkspace({
               <FinderPane
                 paneId="right"
                 initialPath={rightPath}
-                isActivePane={activePane === "right"}
+                isActivePane={isActiveWorkspace && activePane === "right"}
                 showWindowChromeControls={false}
                 otherPanePath={leftPath}
                 onFocusPane={() => setActivePane("right")}

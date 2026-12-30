@@ -97,6 +97,7 @@ pub fn find_duplicates_sync_cancellable(
             total_duplicate_files: 0,
             total_reclaimable_bytes: 0,
             elapsed_ms: start.elapsed().as_millis() as u64,
+            cancelled: true,
             groups: Vec::new(),
         }
     };
@@ -109,7 +110,7 @@ pub fn find_duplicates_sync_cancellable(
         if node.is_dir || node.is_symlink || node.logical_size < min_sz {
             continue;
         }
-        if is_protected_path(Path::new(&node.path)).is_some() {
+        if node.risk_tier == crate::models::RiskTier::Protected {
             continue;
         }
         if node.nlink > 1 && !seen_inodes.insert((node.dev, node.ino)) {
@@ -214,9 +215,12 @@ pub fn find_duplicates_sync_cancellable(
         }
         let mut files: Vec<DuplicateFile> = ids
             .into_iter()
-            .map(|id| {
+            .filter_map(|id| {
                 let n = &index.nodes[id];
-                DuplicateFile {
+                if is_protected_path(Path::new(&n.path)).is_some() {
+                    return None;
+                }
+                Some(DuplicateFile {
                     id: Uuid::new_v4().to_string(),
                     path: n.path.clone(),
                     name: n.name.clone(),
@@ -225,9 +229,12 @@ pub fn find_duplicates_sync_cancellable(
                     modified_ms: n.modified_ms,
                     selected: false,
                     is_protected: false,
-                }
+                })
             })
             .collect();
+        if files.len() < 2 {
+            continue;
+        }
         files.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
         for f in files.iter_mut().skip(1) {
             f.selected = true;
@@ -254,6 +261,7 @@ pub fn find_duplicates_sync_cancellable(
         total_duplicate_files,
         total_reclaimable_bytes,
         elapsed_ms: start.elapsed().as_millis() as u64,
+        cancelled: false,
         groups,
     };
 

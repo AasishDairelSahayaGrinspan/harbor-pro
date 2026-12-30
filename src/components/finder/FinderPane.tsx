@@ -66,6 +66,7 @@ import { harborApi } from "@/lib/tauri";
 import {
   displayFinderPathTitle,
   formatBytes,
+  isAppBundleEntry,
   isDiskImageExt,
   isTrashFinderPath,
   isVirtualFinderPath,
@@ -171,7 +172,21 @@ export function FinderPane({
   const path = activeTab.entries[activeTab.index] ?? initialPath;
 
   const [query, setQuery] = useState("");
+  const [debouncedQuery, setDebouncedQuery] = useState("");
+  const searchWrapRef = useRef<HTMLDivElement>(null);
   const [searchRecursive, setSearchRecursive] = useState(false);
+
+  useEffect(() => {
+    const trimmed = query.trim();
+    if (!trimmed) {
+      setDebouncedQuery("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedQuery(trimmed);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [query]);
   const [sortBy, setSortBy] = useState<SortField>("name");
   const [sortAsc, setSortAsc] = useState(true);
   const [entries, setEntries] = useState<FinderEntry[]>([]);
@@ -372,13 +387,13 @@ export function FinderPane({
       .finderListDirectory({
         path,
         scanId: activeScanId,
-        query: query.trim() || null,
+        query: debouncedQuery || null,
         includeHidden: showHidden,
         sortBy,
         sortAsc,
         offset: 0,
         limit: 2500,
-        recursive: Boolean(query.trim() && searchRecursive && !isVirtual),
+        recursive: Boolean(debouncedQuery && searchRecursive && !isVirtual),
       })
       .then((res) => {
         if (cancelled) return;
@@ -411,7 +426,7 @@ export function FinderPane({
     return () => {
       cancelled = true;
     };
-  }, [activeScanId, homeReady, isVirtual, localRefreshNonce, path, query, refreshNonce, searchRecursive, showHidden, sortAsc, sortBy]);
+  }, [activeScanId, debouncedQuery, homeReady, isVirtual, localRefreshNonce, path, refreshNonce, searchRecursive, showHidden, sortAsc, sortBy]);
 
   const selectedEntries = useMemo(() => {
     if (viewMode === "columns" && columnSelectedEntry) {
@@ -944,9 +959,12 @@ export function FinderPane({
   const itemActions: FinderItemActions = useMemo(
     () => ({
       onOpen: (entry) => {
-        if (entry.isDir) navigateTo(entry.path);
+        if (entry.isDir && !isAppBundleEntry(entry)) navigateTo(entry.path);
         else if (isDiskImageExt(entry.extension)) void handleMountImage(entry);
         else void harborApi.openWithDefault(entry.path);
+      },
+      onShowPackageContents: (entry) => {
+        navigateTo(entry.path);
       },
       onQuickLook: (entry) => {
         void harborApi.triggerQuickLook(entry.path).catch((err) => toast.error(String(err)));
@@ -1064,6 +1082,30 @@ export function FinderPane({
         target?.tagName === "INPUT" ||
         target?.tagName === "TEXTAREA" ||
         target?.isContentEditable;
+
+      // Escape clears search query even when typing inside the search field, else clears selection
+      if (e.key === "Escape") {
+        if (query) {
+          e.preventDefault();
+          setQuery("");
+          setDebouncedQuery("");
+          return;
+        }
+        if (!typing && selectedPaths.size > 0) {
+          e.preventDefault();
+          clearSelectionState();
+          return;
+        }
+      }
+
+      if (e.metaKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        const input = searchWrapRef.current?.querySelector<HTMLInputElement>("input");
+        input?.focus();
+        input?.select();
+        return;
+      }
+
       if (typing) return;
 
       // View mode & Finder shortcuts ⌘...
@@ -1118,6 +1160,11 @@ export function FinderPane({
       }
 
       if (e.metaKey && e.shiftKey && !e.altKey) {
+        const homeJoin = (sub: string) => (homeDir === "~" ? `~/${sub}` : `${homeDir}/${sub}`);
+        if (e.key.toLowerCase() === "d") { e.preventDefault(); navigateTo(homeJoin("Desktop")); return; }
+        if (e.key.toLowerCase() === "o") { e.preventDefault(); navigateTo(homeJoin("Documents")); return; }
+        if (e.key.toLowerCase() === "a") { e.preventDefault(); navigateTo("/Applications"); return; }
+        if (e.key.toLowerCase() === "h") { e.preventDefault(); navigateTo(homeDir); return; }
         if (e.key.toLowerCase() === "n" && !isVirtual) {
           e.preventDefault();
           setNewFolderName("untitled folder");
@@ -1144,6 +1191,11 @@ export function FinderPane({
       }
 
       if (e.metaKey && e.altKey) {
+        if (e.key.toLowerCase() === "l") {
+          e.preventDefault();
+          navigateTo(homeDir === "~" ? "~/Downloads" : `${homeDir}/Downloads`);
+          return;
+        }
         if (e.key.toLowerCase() === "c" && activeEntry) {
           e.preventDefault();
           itemActions.onCopyPath(activeEntry);
@@ -1175,11 +1227,18 @@ export function FinderPane({
         return;
       }
 
-      // Up / Down row navigation
-      if ((e.key === "ArrowDown" || e.key === "ArrowUp") && entries.length > 0 && !e.metaKey) {
+      // Arrow navigation (Up/Down everywhere; Left/Right in Icons & Gallery)
+      const isHorizontalStep =
+        (viewMode === "icons" || viewMode === "gallery") &&
+        (e.key === "ArrowLeft" || e.key === "ArrowRight");
+      if (
+        (e.key === "ArrowDown" || e.key === "ArrowUp" || isHorizontalStep) &&
+        entries.length > 0 &&
+        !e.metaKey
+      ) {
         e.preventDefault();
         const curIdx = activeEntry ? entries.findIndex((x) => x.path === activeEntry.path) : -1;
-        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const delta = e.key === "ArrowDown" || e.key === "ArrowRight" ? 1 : -1;
         const nextIdx =
           curIdx === -1
             ? 0
@@ -1220,6 +1279,7 @@ export function FinderPane({
     appInstallOpen,
     appUninstallOpen,
     canGoUp,
+    clearSelectionState,
     closeTab,
     commandPaletteOpen,
     currentEjectableVolume,
@@ -1243,6 +1303,9 @@ export function FinderPane({
     newFolderOpen,
     openNewTab,
     path,
+    query,
+    selectedPaths,
+    viewMode,
     permanentDeleteOpen,
     renamingPath,
     selectedEntries,
@@ -1700,7 +1763,7 @@ export function FinderPane({
           )}
 
           {/* macOS Finder Search Field (powered by Pier plain-English parser) */}
-          <div className="w-[180px] sm:w-[216px]">
+          <div ref={searchWrapRef} className="w-[180px] sm:w-[216px]">
             <SearchField
               aria-label="Search folder"
               size="small"
@@ -1898,6 +1961,7 @@ export function FinderPane({
                 entries={entries}
                 loading={loading}
                 selectedPaths={selectedPaths}
+                activePath={activeEntry?.path ?? null}
                 renamingPath={renamingPath}
                 renameDraft={renameDraft}
                 onRenameDraftChange={setRenameDraft}
@@ -2087,12 +2151,30 @@ export function FinderPane({
               ) : (
                 <>
                   {entries.length} {entries.length === 1 ? "item" : "items"}
+                  {folderKnownTotal !== null && folderKnownTotal > 0 && (
+                    <> ({formatBytes(folderKnownTotal)})</>
+                  )}
                 </>
               )}
               {primaryVol && <>, {formatBytes(primaryVol.availableBytes)} available</>}
             </div>
 
             <div className="flex shrink-0 items-center gap-3">
+              {finderClipboard && finderClipboard.paths.length > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-separator-border bg-background-primary-default px-2 py-0.5 text-[11px] font-medium text-text-secondary">
+                  <span>
+                    {finderClipboard.paths.length} copied · ⌘V / ⌥⌘V
+                  </span>
+                  <button
+                    type="button"
+                    aria-label="Clear Finder clipboard"
+                    onClick={() => setFinderClipboard(null)}
+                    className="cursor-pointer rounded-sm text-foreground-icon-tertiary hover:text-text-primary outline-none focus-visible:ring-1 focus-visible:ring-border-focus-ring"
+                  >
+                    <RiCloseLine className="size-3" aria-hidden />
+                  </button>
+                </span>
+              )}
               {showHidden && (
                 <span className="text-caption-1-medium text-accent-600">
                   Showing hidden

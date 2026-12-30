@@ -321,6 +321,8 @@ pub struct DuplicateScanResult {
     pub total_duplicate_files: usize,
     pub total_reclaimable_bytes: u64,
     pub elapsed_ms: u64,
+    #[serde(default)]
+    pub cancelled: bool,
     pub groups: Vec<DuplicateGroup>,
 }
 

@@ -26,8 +26,8 @@ import type { InstalledAppInfo } from "@shared/types";
 
 type AppSort = "total" | "app" | "leftovers" | "name" | "modified";
 
-function AppIconThumb({ path }: { path: string }) {
-  const thumb = useFileThumbnail(path, 64, true);
+function AppIconThumb({ path, modifiedMs }: { path: string; modifiedMs?: number }) {
+  const thumb = useFileThumbnail(path, 64, true, modifiedMs);
   if (thumb) {
     return (
       <img
@@ -222,7 +222,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                   className="flex flex-wrap items-center justify-between gap-4 px-4 py-3 transition-colors hover:bg-background-primary-hover/60"
                 >
                   <div className="flex min-w-0 items-center gap-3">
-                    <AppIconThumb path={app.path} />
+                    <AppIconThumb path={app.path} modifiedMs={app.modifiedMs} />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="truncate text-body-semibold text-text-primary">

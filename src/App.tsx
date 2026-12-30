@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   RiApps2Line,
@@ -29,14 +29,6 @@ import { Spinner } from "@/components/base/spinner/spinner";
 import { Toaster, toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { AppCommandPalette } from "@/components/shell/AppCommandPalette";
-import { AppInstallModal } from "@/components/shell/AppInstallModal";
-import { AppUninstallModal } from "@/components/shell/AppUninstallModal";
-import { InspectorDrawer } from "@/components/shell/InspectorDrawer";
-import { PermanentDeleteModal } from "@/components/shell/PermanentDeleteModal";
-import { AppsWorkspace } from "@/workspaces/AppsWorkspace";
-import { DiskMapWorkspace } from "@/workspaces/DiskMapWorkspace";
-import { SmartCleanWorkspace } from "@/workspaces/SmartCleanWorkspace";
-import { DuplicatesWorkspace } from "@/workspaces/DuplicatesWorkspace";
 import { FinderWorkspace } from "@/workspaces/FinderWorkspace";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi, isTauriRuntime } from "@/lib/tauri";
@@ -50,6 +42,31 @@ import {
 import { AnimatedCount, FAST_TRANSITION, MAC_EASE, MAC_SPRING, PANEL_TRANSITION } from "@/lib/motion";
 import { cx } from "@/utils/cx";
 import type { ThemeMode, VolumeInfo, WorkspaceId } from "@shared/types";
+
+const AppsWorkspace = lazy(() =>
+  import("@/workspaces/AppsWorkspace").then((m) => ({ default: m.AppsWorkspace })),
+);
+const DiskMapWorkspace = lazy(() =>
+  import("@/workspaces/DiskMapWorkspace").then((m) => ({ default: m.DiskMapWorkspace })),
+);
+const SmartCleanWorkspace = lazy(() =>
+  import("@/workspaces/SmartCleanWorkspace").then((m) => ({ default: m.SmartCleanWorkspace })),
+);
+const DuplicatesWorkspace = lazy(() =>
+  import("@/workspaces/DuplicatesWorkspace").then((m) => ({ default: m.DuplicatesWorkspace })),
+);
+const InspectorDrawer = lazy(() =>
+  import("@/components/shell/InspectorDrawer").then((m) => ({ default: m.InspectorDrawer })),
+);
+const PermanentDeleteModal = lazy(() =>
+  import("@/components/shell/PermanentDeleteModal").then((m) => ({ default: m.PermanentDeleteModal })),
+);
+const AppInstallModal = lazy(() =>
+  import("@/components/shell/AppInstallModal").then((m) => ({ default: m.AppInstallModal })),
+);
+const AppUninstallModal = lazy(() =>
+  import("@/components/shell/AppUninstallModal").then((m) => ({ default: m.AppUninstallModal })),
+);
 
 const TOOL_TITLES: Record<WorkspaceId, string> = {
   finder: "Finder",
@@ -289,11 +306,14 @@ export default function App() {
       });
       const un4 = await harborApi.onDuplicateComplete((res) => {
         setScanState({ isScanningDuplicates: false, dupJobId: null });
-        if (res.totalGroups === 0 && res.elapsedMs >= 0 && res.groups.length === 0) {
-          setScanState({ dupResult: res });
+        if (res.cancelled) {
           return;
         }
         setScanState({ dupResult: res });
+        if (res.totalGroups === 0) {
+          toast.info("No duplicate files found");
+          return;
+        }
         toast.success(`Found ${res.totalGroups} duplicate group(s)`, {
           description: `${formatBytes(res.totalReclaimableBytes)} reclaimable`,
         });
@@ -408,7 +428,20 @@ export default function App() {
         setCommandPaletteOpen(!useHarborStore.getState().commandPaletteOpen);
         return;
       }
-      if (e.metaKey && !e.shiftKey && e.key.toLowerCase() === "z" && !typing && lastTrashBatchId) {
+      const s = useHarborStore.getState();
+      const modalOpen =
+        s.commandPaletteOpen ||
+        s.permanentDeleteOpen ||
+        s.appInstallPath !== null ||
+        s.appUninstallPath !== null;
+      if (
+        e.metaKey &&
+        !e.shiftKey &&
+        e.key.toLowerCase() === "z" &&
+        !typing &&
+        !modalOpen &&
+        lastTrashBatchId
+      ) {
         e.preventDefault();
         void harborApi
           .restoreFromTrash(lastTrashBatchId)
@@ -481,13 +514,24 @@ export default function App() {
     }
 
     if (isVirtualFinderPath(targetPath)) return;
+    const normTarget = targetPath.length > 1 ? targetPath.replace(/\/+$/, "") : targetPath;
+    const filteredPaths = paths.filter((rawPath) => {
+      const p = rawPath.length > 1 ? rawPath.replace(/\/+$/, "") : rawPath;
+      if (p === normTarget || normTarget.startsWith(`${p}/`)) return false;
+      const lastSlash = p.lastIndexOf("/");
+      const parent = lastSlash > 0 ? p.slice(0, lastSlash) : "/";
+      if (!e.altKey && parent === normTarget) return false;
+      return true;
+    });
+    if (filteredPaths.length === 0) return;
+
     try {
       if (e.altKey) {
-        await harborApi.finderCopyItems(paths, targetPath);
-        toast.success(`Copied ${paths.length} item(s) to ${favId}`);
+        await harborApi.finderCopyItems(filteredPaths, targetPath);
+        toast.success(`Copied ${filteredPaths.length} item(s) to ${favId}`);
       } else {
-        await harborApi.finderMoveItems(paths, targetPath);
-        toast.success(`Moved ${paths.length} item(s) to ${favId}`);
+        await harborApi.finderMoveItems(filteredPaths, targetPath);
+        toast.success(`Moved ${filteredPaths.length} item(s) to ${favId}`);
       }
       bumpFinderRefresh();
     } catch (err) {
@@ -683,12 +727,28 @@ export default function App() {
                     : v.isRemovable
                       ? RiUsbLine
                       : RiHardDrive2Line;
+                  const dropKey = `vol:${v.mountPoint}`;
+                  const isDroppingVol = dropTargetId === dropKey;
                   return (
                     <div
                       key={v.mountPoint}
+                      onDragOver={(e) => {
+                        if (e.dataTransfer.types.includes("application/x-pier-paths")) {
+                          e.preventDefault();
+                          e.dataTransfer.dropEffect = e.altKey ? "copy" : "move";
+                          setDropTargetId(dropKey);
+                        }
+                      }}
+                      onDragLeave={() => {
+                        if (dropTargetId === dropKey) setDropTargetId(null);
+                      }}
+                      onDrop={(e) => {
+                        void handleDropOnFavorite(v.name, v.mountPoint, e);
+                      }}
                       className={cx(
                         "group relative rounded-lg transition-colors",
                         !active && "hover:bg-background-secondary-hover/70",
+                        isDroppingVol && "ring-2 ring-accent-500 bg-accent-50/40",
                       )}
                     >
                       {active && <SidebarActivePill />}
@@ -868,26 +928,25 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Main Content Surface with smooth workspace transitions */}
+      {/* Main Content Surface with kept-alive FinderWorkspace and lazy Pier Tools */}
       <main className="relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background-primary-default">
+        <div
+          className={cx(
+            "flex min-h-0 flex-1 flex-col overflow-hidden",
+            workspace !== "finder" && "hidden",
+          )}
+        >
+          <FinderWorkspace
+            isActiveWorkspace={workspace === "finder"}
+            onTriggerScan={(target) => {
+              setWorkspace("disk-map");
+              void handleStartScan(target);
+            }}
+          />
+        </div>
+
         <AnimatePresence mode="wait" initial={false}>
-          {workspace === "finder" ? (
-            <motion.div
-              key="ws-finder"
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={FAST_TRANSITION}
-              className="flex min-h-0 flex-1 flex-col overflow-hidden"
-            >
-              <FinderWorkspace
-                onTriggerScan={(target) => {
-                  setWorkspace("disk-map");
-                  void handleStartScan(target);
-                }}
-              />
-            </motion.div>
-          ) : (
+          {workspace !== "finder" && (
             <motion.div
               key={`ws-${workspace}`}
               initial={{ opacity: 0, y: 6 }}
@@ -945,25 +1004,33 @@ export default function App() {
               </header>
 
               <div className="min-h-0 flex-1 overflow-hidden">
-                {workspace === "apps" && (
-                  <AppsWorkspace refreshNonce={appsRefreshNonce} />
-                )}
-                {workspace === "disk-map" && (
-                  <DiskMapWorkspace
-                    onStartScan={(t) => void handleStartScan(t)}
-                    onDrillDown={(nid) => void handleDrillDown(nid)}
-                  />
-                )}
-                {workspace === "smart-clean" && (
-                  <SmartCleanWorkspace
-                    onRefreshAfterCleanup={() => {
-                      bumpFinderRefresh();
-                      void refreshTrashInfo();
-                      if (activeScanId) void hydrateFromScan(activeScanId);
-                    }}
-                  />
-                )}
-                {workspace === "duplicates" && <DuplicatesWorkspace />}
+                <Suspense
+                  fallback={
+                    <div className="flex h-full items-center justify-center">
+                      <Spinner size="md" />
+                    </div>
+                  }
+                >
+                  {workspace === "apps" && (
+                    <AppsWorkspace refreshNonce={appsRefreshNonce} />
+                  )}
+                  {workspace === "disk-map" && (
+                    <DiskMapWorkspace
+                      onStartScan={(t) => void handleStartScan(t)}
+                      onDrillDown={(nid) => void handleDrillDown(nid)}
+                    />
+                  )}
+                  {workspace === "smart-clean" && (
+                    <SmartCleanWorkspace
+                      onRefreshAfterCleanup={() => {
+                        bumpFinderRefresh();
+                        void refreshTrashInfo();
+                        if (activeScanId) void hydrateFromScan(activeScanId);
+                      }}
+                    />
+                  )}
+                  {workspace === "duplicates" && <DuplicatesWorkspace />}
+                </Suspense>
               </div>
             </motion.div>
           )}
@@ -976,43 +1043,45 @@ export default function App() {
           void handleStartScan(t);
         }}
       />
-      <InspectorDrawer />
-      <PermanentDeleteModal
-        onExecuted={() => {
-          bumpFinderRefresh();
-          void refreshTrashInfo();
-          if (activeScanId) void hydrateFromScan(activeScanId);
-        }}
-      />
-      <AppInstallModal
-        onRefreshVolumes={() => void refreshVolumes()}
-        onCompleted={(auditBatchId) => {
-          bumpFinderRefresh();
-          setAppsRefreshNonce((n) => n + 1);
-          void refreshVolumes();
-          void refreshTrashInfo();
-          if (auditBatchId) {
+      <Suspense fallback={null}>
+        <InspectorDrawer />
+        <PermanentDeleteModal
+          onExecuted={() => {
+            bumpFinderRefresh();
+            void refreshTrashInfo();
+            if (activeScanId) void hydrateFromScan(activeScanId);
+          }}
+        />
+        <AppInstallModal
+          onRefreshVolumes={() => void refreshVolumes()}
+          onCompleted={(auditBatchId) => {
+            bumpFinderRefresh();
+            setAppsRefreshNonce((n) => n + 1);
+            void refreshVolumes();
+            void refreshTrashInfo();
+            if (auditBatchId) {
+              void harborApi.getAuditHistory().then((h) => {
+                setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
+              });
+            }
+            if (activeScanId) void hydrateFromScan(activeScanId);
+          }}
+        />
+        <AppUninstallModal
+          onCompleted={(batchId) => {
+            bumpFinderRefresh();
+            setAppsRefreshNonce((n) => n + 1);
+            void refreshTrashInfo();
             void harborApi.getAuditHistory().then((h) => {
-              setScanState({ auditHistory: h, lastTrashBatchId: auditBatchId });
+              setScanState({
+                auditHistory: h,
+                ...(batchId ? { lastTrashBatchId: batchId } : {}),
+              });
             });
-          }
-          if (activeScanId) void hydrateFromScan(activeScanId);
-        }}
-      />
-      <AppUninstallModal
-        onCompleted={(batchId) => {
-          bumpFinderRefresh();
-          setAppsRefreshNonce((n) => n + 1);
-          void refreshTrashInfo();
-          void harborApi.getAuditHistory().then((h) => {
-            setScanState({
-              auditHistory: h,
-              ...(batchId ? { lastTrashBatchId: batchId } : {}),
-            });
-          });
-          if (activeScanId) void hydrateFromScan(activeScanId);
-        }}
-      />
+            if (activeScanId) void hydrateFromScan(activeScanId);
+          }}
+        />
+      </Suspense>
       <Toaster position="bottom-end" />
     </div>
   );

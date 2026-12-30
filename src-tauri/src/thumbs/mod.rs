@@ -1,8 +1,55 @@
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 use uuid::Uuid;
+
+static WRITE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+const MAX_CACHE_BYTES: u64 = 200 * 1024 * 1024;
+const TARGET_CACHE_BYTES: u64 = 100 * 1024 * 1024;
+const MAX_CACHE_FILES: usize = 1500;
+const TARGET_CACHE_FILES: usize = 1000;
+
+fn prune_cache_if_needed(dir: &Path) {
+    let Ok(read) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut files: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total_bytes = 0u64;
+    for entry in read.flatten() {
+        let p = entry.path();
+        if p.extension()
+            .and_then(|e| e.to_str())
+            .map(|e| !e.eq_ignore_ascii_case("png"))
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        if let Ok(m) = entry.metadata() {
+            if m.is_file() {
+                let sz = m.len();
+                let mt = m.modified().unwrap_or(UNIX_EPOCH);
+                total_bytes = total_bytes.saturating_add(sz);
+                files.push((p, sz, mt));
+            }
+        }
+    }
+    if total_bytes <= MAX_CACHE_BYTES && files.len() <= MAX_CACHE_FILES {
+        return;
+    }
+    files.sort_by_key(|(_, _, mt)| *mt);
+    let mut remaining_files = files.len();
+    for (p, sz, _) in files {
+        if total_bytes <= TARGET_CACHE_BYTES && remaining_files <= TARGET_CACHE_FILES {
+            break;
+        }
+        if std::fs::remove_file(&p).is_ok() {
+            total_bytes = total_bytes.saturating_sub(sz);
+            remaining_files = remaining_files.saturating_sub(1);
+        }
+    }
+}
 
 pub fn encode_base64(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -218,6 +265,9 @@ pub fn get_file_thumbnail(path: &str, max_size: u32) -> Result<Option<String>> {
     };
 
     if generated {
+        if WRITE_COUNTER.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
+            prune_cache_if_needed(&dir);
+        }
         Ok(read_png_data_url(&cache_png))
     } else {
         Ok(None)

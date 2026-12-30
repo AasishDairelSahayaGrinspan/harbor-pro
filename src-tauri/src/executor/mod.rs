@@ -11,6 +11,46 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use uuid::Uuid;
 
+fn copy_dir_recursive_exec(src: &Path, dst: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let ty = entry.file_type()?;
+        let dst_path = dst.join(entry.file_name());
+        if ty.is_symlink() {
+            let link_target = std::fs::read_link(entry.path())?;
+            std::os::unix::fs::symlink(link_target, &dst_path)?;
+        } else if ty.is_dir() {
+            copy_dir_recursive_exec(&entry.path(), &dst_path)?;
+        } else if ty.is_file() {
+            std::fs::copy(entry.path(), dst_path)?;
+        }
+    }
+    Ok(())
+}
+
+fn move_path_with_exdev_fallback(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
+            let meta = std::fs::symlink_metadata(src)?;
+            if meta.file_type().is_symlink() {
+                let link_target = std::fs::read_link(src)?;
+                std::os::unix::fs::symlink(link_target, dst)?;
+                std::fs::remove_file(src)?;
+            } else if meta.is_dir() {
+                copy_dir_recursive_exec(src, dst)?;
+                std::fs::remove_dir_all(src)?;
+            } else {
+                std::fs::copy(src, dst)?;
+                std::fs::remove_file(src)?;
+            }
+            Ok(())
+        }
+        Err(err) => Err(err),
+    }
+}
+
 fn find_trashed_candidate(original_path: &Path, known_trash: Option<&str>) -> Option<PathBuf> {
     if let Some(tp) = known_trash {
         let p = PathBuf::from(tp);
@@ -307,7 +347,7 @@ pub fn restore_from_trash(db: &Arc<Database>, batch_id: &str) -> Result<RestoreR
             continue;
         }
         let orig = Path::new(&item.original_path);
-        if orig.exists() {
+        if orig.exists() || std::fs::symlink_metadata(orig).is_ok() {
             errors.push(format!("Destination already exists: {}", item.original_path));
             failed_count += 1;
             continue;
@@ -320,7 +360,7 @@ pub fn restore_from_trash(db: &Arc<Database>, batch_id: &str) -> Result<RestoreR
         if let Some(parent) = orig.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        match std::fs::rename(&trash_path, orig) {
+        match move_path_with_exdev_fallback(&trash_path, orig) {
             Ok(()) => {
                 restored_ids.push(item.id.clone());
                 restored_count += 1;
@@ -432,7 +472,7 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
 
         if let Some((batch_id, item_id, original_path)) = db.find_audit_original_for_trash(raw) {
             let orig = Path::new(&original_path);
-            if orig.exists() {
+            if orig.exists() || std::fs::symlink_metadata(orig).is_ok() {
                 errors.push(format!("Destination already exists: {}", original_path));
                 failed_count += 1;
                 continue;
@@ -440,7 +480,7 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
             if let Some(parent) = orig.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
-            match std::fs::rename(tp, orig) {
+            match move_path_with_exdev_fallback(tp, orig) {
                 Ok(()) => {
                     restored_count += 1;
                     let _ = db.mark_items_restored(&batch_id, &[item_id]);
@@ -459,7 +499,7 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
                 continue;
             };
             let dest = desktop.join(fname);
-            if dest.exists() {
+            if dest.exists() || std::fs::symlink_metadata(&dest).is_ok() {
                 errors.push(format!(
                     "{} already exists on Desktop (original path unknown)",
                     fname.to_string_lossy()
@@ -468,7 +508,7 @@ pub fn put_back_trash_items(db: &Arc<Database>, trash_paths: &[String]) -> Resul
                 continue;
             }
             let _ = std::fs::create_dir_all(&desktop);
-            match std::fs::rename(tp, &dest) {
+            match move_path_with_exdev_fallback(tp, &dest) {
                 Ok(()) => {
                     restored_count += 1;
                 }
