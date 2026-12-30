@@ -141,7 +141,7 @@ fn system_time_ms(t: std::io::Result<SystemTime>) -> i64 {
         .unwrap_or(0)
 }
 
-fn should_skip_pseudo_fs(path: &Path, scanning_root: bool) -> bool {
+pub fn should_skip_pseudo_fs(path: &Path, scanning_root: bool) -> bool {
     let s = path.to_string_lossy();
     let always_skip = s == "/dev"
         || s.starts_with("/dev/")
