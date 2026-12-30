@@ -298,7 +298,7 @@ export function AppCommandPalette({
           description="/"
           onAction={() => onTriggerScan("/")}
         >
-          Scan Macintosh HD
+          Scan {volumes.find((v) => v.isSystem)?.name || volumes[0]?.name || "Macintosh HD"}
         </CommandPaletteItem>
         <CommandPaletteItem
           id="open-terminal"

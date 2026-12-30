@@ -125,10 +125,13 @@ export function DiskMapWorkspace({
     setInspectedBucket(null);
   }, [treemap?.root.id]);
 
+  const bootVolumeName =
+    volumes.find((v) => v.isSystem)?.name || volumes[0]?.name || "Macintosh HD";
+
   const targetOptions = useMemo(() => {
     const opts: Array<{ id: string; label: string }> = [
       { id: homeDir, label: `Home (${homeDir})` },
-      { id: "/", label: "Macintosh HD (/)" },
+      { id: "/", label: `${bootVolumeName} (/)` },
     ];
     for (const v of volumes) {
       if (!v.isSystem && !opts.some((o) => o.id === v.mountPoint)) {
@@ -139,7 +142,7 @@ export function DiskMapWorkspace({
       opts.unshift({ id: scanTarget, label: scanTarget });
     }
     return opts;
-  }, [homeDir, scanTarget, volumes]);
+  }, [bootVolumeName, homeDir, scanTarget, volumes]);
 
   const rects = useMemo(
     () => layoutTreemap(treemap?.buckets ?? [], 0, 0, 100, 100),

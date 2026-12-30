@@ -1269,4 +1269,52 @@ mod tests {
         assert!(finder::rename_item(&file.to_string_lossy(), "bad\0name.txt").is_err());
         assert!(finder::rename_item(&file.to_string_lossy(), "../escape.txt").is_err());
     }
+
+    #[test]
+    fn archive_member_validation_blocks_traversal_and_absolute_paths() {
+        assert!(finder::validate_archive_member_paths(&[
+            "folder/file.txt".into(),
+            "./safe.md".into(),
+        ])
+        .is_ok());
+        assert!(finder::validate_archive_member_paths(&["../evil.txt".into()]).is_err());
+        assert!(finder::validate_archive_member_paths(&["folder/../../evil.txt".into()]).is_err());
+        assert!(finder::validate_archive_member_paths(&["/etc/passwd".into()]).is_err());
+    }
+
+    #[test]
+    fn extract_archive_handles_uppercase_tar_gz_extension() {
+        let dir = TempDir::new().unwrap();
+        let src_file = dir.path().join("hello.txt");
+        fs::write(&src_file, b"uppercase tar").unwrap();
+        let archive = dir.path().join("Bundle.TAR.GZ");
+
+        let status = std::process::Command::new("tar")
+            .args([
+                "-czf",
+                &archive.to_string_lossy(),
+                "-C",
+                &dir.path().to_string_lossy(),
+                "hello.txt",
+            ])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let extracted = finder::extract_archive(&archive.to_string_lossy()).unwrap();
+        let ext_path = Path::new(&extracted);
+        assert_eq!(ext_path.file_name().unwrap().to_string_lossy(), "Bundle");
+        assert_eq!(fs::read(ext_path.join("hello.txt")).unwrap(), b"uppercase tar");
+    }
+
+    #[test]
+    fn read_file_preview_skips_binary_content_with_nul_bytes() {
+        let dir = TempDir::new().unwrap();
+        let bin_log = dir.path().join("dump.log");
+        fs::write(&bin_log, b"header\x00binary\x00tail").unwrap();
+
+        let prev = finder::read_file_preview(&bin_log.to_string_lossy()).unwrap();
+        assert_eq!(prev.kind, "none");
+        assert!(prev.text_snippet.is_none());
+    }
 }

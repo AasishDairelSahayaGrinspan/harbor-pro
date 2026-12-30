@@ -149,6 +149,7 @@ export function FinderPane({
   const finderClipboard = useHarborStore((s) => s.finderClipboard);
   const setFinderClipboard = useHarborStore((s) => s.setFinderClipboard);
   const recordRecentFinderPath = useHarborStore((s) => s.recordRecentFinderPath);
+  const recentFinderPaths = useHarborStore((s) => s.recentFinderPaths);
   const refreshNonce = useHarborStore((s) => s.finderRefreshNonce);
   const bumpFinderRefresh = useHarborStore((s) => s.bumpFinderRefresh);
   const setInspectorEntry = useHarborStore((s) => s.setInspectorEntry);
@@ -309,21 +310,22 @@ export function FinderPane({
   // Replace initial placeholder "~" once getHomeDir() finishes
   useEffect(() => {
     if (!homeReady || homeDir === "~") return;
-    if (paneId === "left" && tabs.length === 1 && tabs[0].entries.length === 1 && tabs[0].entries[0] === "~") {
-      setTabs([{ ...tabs[0], entries: [homeDir], index: 0, direction: 1 }]);
-      onPathChange(homeDir);
-    } else if (
-      paneId === "right" &&
-      tabs.length === 1 &&
-      tabs[0].entries.length === 1 &&
-      tabs[0].entries[0].startsWith("~")
-    ) {
-      const resolved =
-        tabs[0].entries[0] === "~" ? homeDir : tabs[0].entries[0].replace("~", homeDir);
-      setTabs([{ ...tabs[0], entries: [resolved], index: 0, direction: 1 }]);
-      onPathChange(resolved);
+    const baseHome = homeDir.replace(/\/+$/, "");
+    const resolveHome = (p: string) =>
+      p === "~" ? homeDir : p.startsWith("~/") ? `${baseHome}${p.slice(1)}` : p;
+    const hasTilde = tabs.some((t) => t.entries.some((e) => e === "~" || e.startsWith("~/")));
+    if (!hasTilde) return;
+    const nextTabs = tabs.map((t) => ({
+      ...t,
+      entries: t.entries.map(resolveHome),
+    }));
+    setTabs(nextTabs);
+    const nextActive = nextTabs.find((t) => t.id === activeTabId) ?? nextTabs[0];
+    const resolvedActive = nextActive.entries[nextActive.index];
+    if (resolvedActive !== path) {
+      onPathChange(resolvedActive);
     }
-  }, [homeDir, homeReady, onPathChange, paneId, tabs]);
+  }, [activeTabId, homeDir, homeReady, onPathChange, path, tabs]);
 
   const canGoBack = activeTab.index > 0;
   const canGoForward = activeTab.index < activeTab.entries.length - 1;
@@ -1378,11 +1380,13 @@ export function FinderPane({
   ]);
 
   // Build macOS Path Bar segments ("/", "Users", "dairel", "Downloads")
+  const bootVolumeName =
+    volumes.find((v) => v.isSystem)?.name || volumes[0]?.name || "Macintosh HD";
   const pathSegments = useMemo(() => {
     if (isVirtual || path === "~") return [];
     const parts = path.split("/").filter(Boolean);
     const segs: Array<{ label: string; fullPath: string; isRoot: boolean }> = [
-      { label: "Macintosh HD", fullPath: "/", isRoot: true },
+      { label: bootVolumeName, fullPath: "/", isRoot: true },
     ];
     let acc = "";
     for (const part of parts) {
@@ -1390,7 +1394,7 @@ export function FinderPane({
       segs.push({ label: part, fullPath: acc, isRoot: false });
     }
     return segs;
-  }, [isVirtual, path]);
+  }, [bootVolumeName, isVirtual, path]);
 
   const removeParsedChip = (chip: ParsedFilterChip) => {
     const next = query
@@ -2384,6 +2388,28 @@ export function FinderPane({
               </Button>
             ))}
           </div>
+          {recentFinderPaths.length > 0 && (
+            <div className="space-y-1.5 border-t border-separator-border pt-2.5">
+              <div className="text-caption-1-semibold text-text-secondary">Recent</div>
+              <div className="flex flex-wrap gap-1.5">
+                {recentFinderPaths.slice(0, 4).map((rp) => (
+                  <Button
+                    key={rp}
+                    variant="ghost"
+                    size="xs"
+                    title={rp}
+                    onClick={() => {
+                      setGoToOpen(false);
+                      setGoToValue("");
+                      navigateTo(rp);
+                    }}
+                  >
+                    {displayFinderPathTitle(rp, homeDir)}
+                  </Button>
+                ))}
+              </div>
+            </div>
+          )}
         </ModalBody>
         <ModalFooter>
           <Button variant="secondary" onClick={() => setGoToOpen(false)}>

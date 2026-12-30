@@ -1379,6 +1379,18 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
             | "log"
             | "sql"
             | "gitignore"
+            | "rb"
+            | "java"
+            | "kt"
+            | "vue"
+            | "svelte"
+            | "graphql"
+            | "prisma"
+            | "tf"
+            | "ini"
+            | "conf"
+            | "cfg"
+            | "lock"
     ) || matches!(
         fname_l.as_str(),
         "readme" | "license" | "makefile" | "dockerfile" | ".gitignore" | ".env" | ".zshrc" | ".bashrc"
@@ -1389,6 +1401,16 @@ pub fn read_file_preview(path: &str) -> Result<FilePreviewPayload> {
         let mut buf = vec![0u8; MAX_TEXT];
         let n = f.read(&mut buf)?;
         buf.truncate(n);
+        if buf.contains(&0) {
+            return Ok(FilePreviewPayload {
+                path: path.to_string(),
+                kind: "none".into(),
+                mime_type: None,
+                data_url: None,
+                text_snippet: None,
+                truncated: false,
+            });
+        }
         let snippet = String::from_utf8_lossy(&buf).to_string();
         return Ok(FilePreviewPayload {
             path: path.to_string(),
@@ -1639,6 +1661,26 @@ pub fn compute_file_hash(path: &str) -> Result<String> {
     Ok(hasher.finalize().to_hex().to_string())
 }
 
+/// Rejects archive member paths that attempt directory traversal (`..`) or use absolute paths (`/`).
+pub fn validate_archive_member_paths(members: &[String]) -> Result<()> {
+    for raw in members {
+        let member = raw.trim();
+        if member.is_empty() {
+            continue;
+        }
+        if member.starts_with('/') || member.starts_with('\\') {
+            return Err(anyhow!("Archive contains unsafe absolute path: {}", member));
+        }
+        if Path::new(member)
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return Err(anyhow!("Archive contains unsafe traversal path: {}", member));
+        }
+    }
+    Ok(())
+}
+
 pub fn extract_archive(archive_path: &str) -> Result<String> {
     let p = Path::new(archive_path);
     if !p.exists() {
@@ -1647,20 +1689,56 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
     let parent = p
         .parent()
         .ok_or_else(|| anyhow!("Invalid archive path: {}", archive_path))?;
-    let fname_l = p
+    if let Some(reason) = is_protected_path(parent) {
+        return Err(anyhow!("Protected destination blocked: {}", reason));
+    }
+    let raw_name = p
         .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Extracted".into());
+    let fname_l = raw_name.to_ascii_lowercase();
 
-    let stem = if fname_l.ends_with(".tar.gz")
+    let is_zip = fname_l.ends_with(".zip");
+    let is_tar = fname_l.ends_with(".tar")
+        || fname_l.ends_with(".tar.gz")
+        || fname_l.ends_with(".tgz")
         || fname_l.ends_with(".tar.bz2")
-        || fname_l.ends_with(".tar.xz")
-    {
-        let raw_name = p.file_name().unwrap().to_string_lossy().to_string();
-        raw_name
-            .rsplit_once(".tar.")
-            .map(|(s, _)| s.to_string())
-            .unwrap_or(raw_name)
+        || fname_l.ends_with(".tar.xz");
+    if !is_zip && !is_tar {
+        return Err(anyhow!("Unsupported archive format: {}", archive_path));
+    }
+
+    // Validate archive entries before creating dest_dir or extracting
+    let listing = if is_zip {
+        Command::new("unzip")
+            .args(["-Z1", archive_path])
+            .output()
+            .ok()
+    } else {
+        Command::new("tar")
+            .args(["-tf", archive_path])
+            .output()
+            .ok()
+    };
+    if let Some(list_out) = listing {
+        if list_out.status.success() {
+            let members: Vec<String> = String::from_utf8_lossy(&list_out.stdout)
+                .lines()
+                .map(|l| l.to_string())
+                .collect();
+            validate_archive_member_paths(&members)?;
+        }
+    }
+
+    let suffix_len = if fname_l.ends_with(".tar.gz") || fname_l.ends_with(".tar.xz") {
+        ".tar.gz".len()
+    } else if fname_l.ends_with(".tar.bz2") {
+        ".tar.bz2".len()
+    } else {
+        0
+    };
+    let stem = if suffix_len > 0 && raw_name.len() > suffix_len {
+        raw_name[..raw_name.len() - suffix_len].to_string()
     } else {
         p.file_stem()
             .map(|s| s.to_string_lossy().to_string())
@@ -1670,24 +1748,16 @@ pub fn extract_archive(archive_path: &str) -> Result<String> {
     let dest_dir = non_colliding_path(parent, &stem, "");
     std::fs::create_dir_all(&dest_dir)?;
 
-    let out = if fname_l.ends_with(".zip") {
+    let out = if is_zip {
         Command::new("ditto")
             .args(["-x", "-k", archive_path, &dest_dir.to_string_lossy()])
             .output()
             .map_err(|e| anyhow!("Failed to run ditto: {}", e))?
-    } else if fname_l.ends_with(".tar")
-        || fname_l.ends_with(".tar.gz")
-        || fname_l.ends_with(".tgz")
-        || fname_l.ends_with(".tar.bz2")
-        || fname_l.ends_with(".tar.xz")
-    {
+    } else {
         Command::new("tar")
             .args(["-xf", archive_path, "-C", &dest_dir.to_string_lossy()])
             .output()
             .map_err(|e| anyhow!("Failed to run tar: {}", e))?
-    } else {
-        let _ = std::fs::remove_dir_all(&dest_dir);
-        return Err(anyhow!("Unsupported archive format: {}", archive_path));
     };
 
     if !out.status.success() {
