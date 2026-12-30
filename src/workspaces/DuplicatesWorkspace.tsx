@@ -171,12 +171,17 @@ export function DuplicatesWorkspace({
         label: `Duplicates (${selectedFiles.length} copies)`,
       });
       const history = await harborApi.getAuditHistory();
-      setScanState({ auditHistory: history, lastTrashBatchId: res.batchId });
+      setScanState({
+        auditHistory: history,
+        ...(res.succeededCount > 0 ? { lastTrashBatchId: res.batchId } : {}),
+      });
       bumpFinderRefresh();
       onRefreshAfterTrash?.();
 
-      if (dupResult) {
-        const trashedSet = new Set(selectedFiles.map((f) => f.path));
+      const trashedSet = new Set(
+        res.outcomes.filter((o) => o.success).map((o) => o.path),
+      );
+      if (dupResult && trashedSet.size > 0) {
         const remaining = dupResult.groups
           .map((g) => {
             const files = g.files.filter((f) => !trashedSet.has(f.path));
@@ -199,31 +204,52 @@ export function DuplicatesWorkspace({
           },
         });
       }
-      toast.success(`Moved ${res.succeededCount} duplicate(s) to Bin`, {
-        description: `${formatBytes(res.reclaimedBytes)} freed.`,
-        actions: [
-          {
-            label: "Undo",
-            onClick: () => {
-              void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
-                if (rr.restoredCount > 0) {
-                  toast.success(`Restored ${rr.restoredCount} duplicate(s) from Bin`);
-                  const h = await harborApi.getAuditHistory();
-                  setScanState({
-                    auditHistory: h,
-                    lastTrashBatchId: null,
-                    ...(previousResult ? { dupResult: previousResult } : {}),
-                  });
-                  bumpFinderRefresh();
-                  onRefreshAfterTrash?.();
-                } else if (rr.errors.length > 0) {
-                  toast.error("Couldn't restore duplicates", { description: rr.errors[0] });
-                }
-              });
-            },
+
+      const firstErr = res.outcomes.find((o) => o.error)?.error;
+      if (res.failedCount > 0 && res.succeededCount === 0) {
+        toast.error(`Couldn't move ${res.failedCount} duplicate(s) to Bin`, {
+          description: firstErr ?? undefined,
+        });
+        return;
+      }
+
+      const undoActions = [
+        {
+          label: "Undo",
+          onClick: () => {
+            void harborApi.restoreFromTrash(res.batchId).then(async (rr) => {
+              if (rr.restoredCount > 0) {
+                toast.success(`Restored ${rr.restoredCount} duplicate(s) from Bin`);
+                const h = await harborApi.getAuditHistory();
+                setScanState({
+                  auditHistory: h,
+                  lastTrashBatchId: null,
+                  ...(previousResult ? { dupResult: previousResult } : {}),
+                });
+                bumpFinderRefresh();
+                onRefreshAfterTrash?.();
+              } else if (rr.errors.length > 0) {
+                toast.error("Couldn't restore duplicates", { description: rr.errors[0] });
+              }
+            });
           },
-        ],
-      });
+        },
+      ];
+
+      if (res.failedCount > 0) {
+        toast.info(
+          `Moved ${res.succeededCount} duplicate(s), ${res.failedCount} failed`,
+          {
+            description: `${formatBytes(res.reclaimedBytes)} freed.${firstErr ? ` ${firstErr}` : ""}`,
+            actions: undoActions,
+          },
+        );
+      } else {
+        toast.success(`Moved ${res.succeededCount} duplicate(s) to Bin`, {
+          description: `${formatBytes(res.reclaimedBytes)} freed.`,
+          actions: undoActions,
+        });
+      }
     } catch (err) {
       toast.error("Couldn't remove duplicates", {
         description: err instanceof Error ? err.message : String(err),
@@ -306,7 +332,10 @@ export function DuplicatesWorkspace({
               <SegmentedControlItem id="KeepShortestPath">Keep Shortest</SegmentedControlItem>
             </SegmentedControl>
             <span className="text-body-2-regular text-text-secondary">
-              {groups.length} group(s) · {formatBytes(dupResult?.totalReclaimableBytes ?? 0)} reclaimable
+              {filterQuery.trim()
+                ? `${groups.length} of ${allGroups.length} group(s)`
+                : `${groups.length} group(s)`}{" "}
+              · {formatBytes(dupResult?.totalReclaimableBytes ?? 0)} reclaimable
             </span>
           </div>
         )}

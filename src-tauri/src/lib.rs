@@ -1081,4 +1081,164 @@ mod tests {
         assert!(!tokens.contains_key("expired-token"));
         assert!(tokens.contains_key(&summary.confirm_token));
     }
+
+    #[test]
+    fn apps_pgrep_pattern_escapes_regex_metacharacters() {
+        let pat = apps::pgrep_pattern_for_app("/Applications/C++ Builder (Beta).app/");
+        assert_eq!(pat, r"/Applications/C\+\+ Builder \(Beta\)\.app/Contents/MacOS/");
+    }
+
+    #[test]
+    fn macos_normalize_finder_tags_trims_and_dedupes() {
+        let tags = vec![
+            models::FinderTag { name: "  Work ".into(), color_index: 4 },
+            models::FinderTag { name: "work".into(), color_index: 4 },
+            models::FinderTag { name: "   ".into(), color_index: 2 },
+            models::FinderTag { name: "Work".into(), color_index: 6 },
+        ];
+        let norm = macos::normalize_finder_tags(tags);
+        assert_eq!(norm.len(), 2);
+        assert_eq!(norm[0].name, "Work");
+        assert_eq!(norm[0].color_index, 4);
+        assert_eq!(norm[1].name, "Work");
+        assert_eq!(norm[1].color_index, 6);
+    }
+
+    #[test]
+    fn scanner_treemap_category_risk_aggregates_conservatively() {
+        let make_node = |id: usize, name: &str, category: &str, tier: RiskTier, size: u64| {
+            scanner::FileNode {
+                id,
+                parent_id: Some(0),
+                name: name.into(),
+                path: format!("/tmp/{}", name),
+                is_dir: false,
+                is_symlink: false,
+                logical_size: size,
+                allocated_size: size,
+                file_count: 1,
+                dir_count: 0,
+                modified_ms: 0,
+                dev: 1,
+                ino: id as u64,
+                nlink: 1,
+                risk_tier: tier,
+                risk_reason: None,
+                category: category.into(),
+                children: Vec::new(),
+            }
+        };
+        let root = scanner::FileNode {
+            id: 0,
+            parent_id: None,
+            name: "root".into(),
+            path: "/tmp".into(),
+            is_dir: true,
+            is_symlink: false,
+            logical_size: 400,
+            allocated_size: 400,
+            file_count: 4,
+            dir_count: 0,
+            modified_ms: 0,
+            dev: 1,
+            ino: 0,
+            nlink: 1,
+            risk_tier: RiskTier::Review,
+            risk_reason: None,
+            category: "other".into(),
+            children: vec![1, 2, 3, 4],
+        };
+        let idx = scanner::ScanIndex {
+            id: "risk-agg".into(),
+            root_path: "/tmp".into(),
+            root_node_id: 0,
+            nodes: vec![
+                root,
+                make_node(1, "a.tmp", "mixed", RiskTier::Safe, 100),
+                make_node(2, "b.tmp", "mixed", RiskTier::Review, 100),
+                make_node(3, "c.cache", "safe-only", RiskTier::Safe, 100),
+                make_node(4, "d.sys", "prot-only", RiskTier::Protected, 100),
+            ],
+            path_to_id: std::collections::HashMap::new(),
+            total_files: 4,
+            total_dirs: 0,
+            total_logical_bytes: 400,
+            total_allocated_bytes: 400,
+            hardlinks_deduped: 0,
+            skipped_errors: 0,
+            elapsed_ms: 1,
+        };
+        let payload = scanner::get_treemap_buckets(&idx, 0, 2, 0.5).unwrap();
+        let tier_for = |cat: &str| {
+            payload
+                .categories
+                .iter()
+                .find(|c| c.category == cat)
+                .map(|c| c.risk_tier)
+        };
+        assert_eq!(tier_for("mixed"), Some(RiskTier::Review));
+        assert_eq!(tier_for("safe-only"), Some(RiskTier::Safe));
+        assert_eq!(tier_for("prot-only"), Some(RiskTier::Protected));
+    }
+
+    #[test]
+    fn scanner_tree_node_sort_tie_breaks_by_name() {
+        let make_file = |id: usize, name: &str| scanner::FileNode {
+            id,
+            parent_id: Some(0),
+            name: name.into(),
+            path: format!("/tmp/{}", name),
+            is_dir: false,
+            is_symlink: false,
+            logical_size: 512,
+            allocated_size: 512,
+            file_count: 1,
+            dir_count: 0,
+            modified_ms: 1000,
+            dev: 1,
+            ino: id as u64,
+            nlink: 1,
+            risk_tier: RiskTier::Review,
+            risk_reason: None,
+            category: "other".into(),
+            children: Vec::new(),
+        };
+        let root = scanner::FileNode {
+            id: 0,
+            parent_id: None,
+            name: "root".into(),
+            path: "/tmp".into(),
+            is_dir: true,
+            is_symlink: false,
+            logical_size: 1024,
+            allocated_size: 1024,
+            file_count: 2,
+            dir_count: 0,
+            modified_ms: 1000,
+            dev: 1,
+            ino: 0,
+            nlink: 1,
+            risk_tier: RiskTier::Review,
+            risk_reason: None,
+            category: "other".into(),
+            children: vec![1, 2],
+        };
+        let idx = scanner::ScanIndex {
+            id: "tie-sort".into(),
+            root_path: "/tmp".into(),
+            root_node_id: 0,
+            nodes: vec![root, make_file(1, "zeta.txt"), make_file(2, "alpha.txt")],
+            path_to_id: std::collections::HashMap::new(),
+            total_files: 2,
+            total_dirs: 0,
+            total_logical_bytes: 1024,
+            total_allocated_bytes: 1024,
+            hardlinks_deduped: 0,
+            skipped_errors: 0,
+            elapsed_ms: 1,
+        };
+        let page = scanner::get_tree_node(&idx, 0, models::SortField::Size, 0, 50).unwrap();
+        assert_eq!(page.children[0].name, "alpha.txt");
+        assert_eq!(page.children[1].name, "zeta.txt");
+    }
 }

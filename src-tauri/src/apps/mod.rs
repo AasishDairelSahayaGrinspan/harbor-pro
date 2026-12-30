@@ -373,13 +373,27 @@ fn is_permission_error_text(msg: &str) -> bool {
 
 fn resolve_trash_path(original_path: &Path) -> Option<String> {
     let home = dirs::home_dir()?;
-    let fname = original_path.file_name()?;
-    let direct = home.join(".Trash").join(fname);
+    let trash_dir = home.join(".Trash");
+    let fname = original_path.file_name()?.to_string_lossy().to_string();
+    let direct = trash_dir.join(&fname);
     if direct.exists() {
-        Some(direct.to_string_lossy().to_string())
-    } else {
-        None
+        return Some(direct.to_string_lossy().to_string());
     }
+    let entries = std::fs::read_dir(&trash_dir).ok()?;
+    let mut best: Option<(std::time::SystemTime, PathBuf)> = None;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if crate::executor::is_finder_trash_collision_name(&fname, &name) {
+            if let Ok(m) = entry.metadata() {
+                if let Ok(mt) = m.modified() {
+                    if best.as_ref().map(|(bt, _)| mt > *bt).unwrap_or(true) {
+                        best = Some((mt, entry.path()));
+                    }
+                }
+            }
+        }
+    }
+    best.map(|(_, p)| p.to_string_lossy().to_string())
 }
 
 pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInstallResult> {
@@ -496,7 +510,8 @@ pub fn install_app(db: &Arc<Database>, req: AppInstallRequest) -> Result<AppInst
   set shouldReplace to item 3 of argv
   if shouldReplace is "1" then
     set stageApp to dstApp & ".pier-staging"
-    do shell script "rm -rf " & quoted form of stageApp & " && ditto " & quoted form of srcApp & " " & quoted form of stageApp & " && rm -rf " & quoted form of dstApp & " && mv " & quoted form of stageApp & " " & quoted form of dstApp with administrator privileges
+    set backupApp to dstApp & ".pier-backup"
+    do shell script "rm -rf " & quoted form of stageApp & " " & quoted form of backupApp & " && ditto " & quoted form of srcApp & " " & quoted form of stageApp & " && mv " & quoted form of dstApp & " " & quoted form of backupApp & " && (mv " & quoted form of stageApp & " " & quoted form of dstApp & " || (mv " & quoted form of backupApp & " " & quoted form of dstApp & " && exit 1)) && rm -rf " & quoted form of backupApp with administrator privileges
   else
     do shell script "ditto " & quoted form of srcApp & " " & quoted form of dstApp with administrator privileges
   end if
@@ -518,6 +533,7 @@ end run"#;
         }
         if replace_flag == "1" {
             replaced_previous = true;
+            warnings.push("Replaced with administrator privileges (previous copy was overwritten directly).".into());
         }
     }
 
@@ -745,8 +761,12 @@ pub fn find_app_leftovers(
     find_app_leftovers_from_index(&index, app_name, bundle_id)
 }
 
+pub fn pgrep_pattern_for_app(app_path: &str) -> String {
+    format!("{}/Contents/MacOS/", regex::escape(app_path.trim_end_matches('/')))
+}
+
 pub fn find_running_pids(app_path: &str) -> Vec<u32> {
-    let pattern = format!("{}/Contents/MacOS/", app_path.trim_end_matches('/'));
+    let pattern = pgrep_pattern_for_app(app_path);
     let Ok(out) = Command::new("pgrep").args(["-f", &pattern]).output() else {
         return Vec::new();
     };
@@ -800,11 +820,18 @@ pub fn uninstall_app(db: &Arc<Database>, req: AppUninstallRequest) -> Result<App
         if lp.components().any(|c| matches!(c, Component::ParentDir)) {
             continue;
         }
-        if !lp.exists() && std::fs::symlink_metadata(lp).is_err() {
+        let Ok(meta) = std::fs::symlink_metadata(lp) else {
             continue;
-        }
-        let canon = std::fs::canonicalize(lp).unwrap_or_else(|_| lp.to_path_buf());
-        if !(lp.starts_with(&lib_root) || canon.starts_with(&lib_canon)) {
+        };
+        let within_library = if meta.file_type().is_symlink() {
+            lp.starts_with(&lib_root)
+        } else {
+            let Ok(canon) = std::fs::canonicalize(lp) else {
+                continue;
+            };
+            canon.starts_with(&lib_canon)
+        };
+        if !within_library {
             return Err(anyhow!(
                 "Refused to remove path outside ~/Library: {}",
                 raw

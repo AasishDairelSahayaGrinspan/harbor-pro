@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   RiAddLine,
@@ -70,6 +70,8 @@ export function InspectorDrawer({
   const [newTagName, setNewTagName] = useState("");
   const [newTagColor, setNewTagColor] = useState(4);
   const [savingTag, setSavingTag] = useState(false);
+  const activePathRef = useRef<string | null>(null);
+  activePathRef.current = entry?.path ?? null;
 
   useEffect(() => {
     setBlake3Hash(null);
@@ -130,26 +132,38 @@ export function InspectorDrawer({
 
   const handleComputeHash = async () => {
     if (!entry || hashing) return;
+    const reqPath = entry.path;
     setHashing(true);
     setHashCopied(false);
     try {
-      const digest = await harborApi.computeFileHash(entry.path);
-      setBlake3Hash(digest);
+      const digest = await harborApi.computeFileHash(reqPath);
+      if (activePathRef.current === reqPath) {
+        setBlake3Hash(digest);
+      }
     } catch (err) {
-      toast.error("Couldn't compute checksum", {
-        description: err instanceof Error ? err.message : String(err),
-      });
+      if (activePathRef.current === reqPath) {
+        toast.error("Couldn't compute checksum", {
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
     } finally {
-      setHashing(false);
+      if (activePathRef.current === reqPath) {
+        setHashing(false);
+      }
     }
   };
 
   const handleCopyHash = async () => {
     if (!blake3Hash) return;
+    const reqPath = entry?.path ?? null;
     await navigator.clipboard?.writeText(blake3Hash).catch(() => {});
-    setHashCopied(true);
+    if (activePathRef.current === reqPath) {
+      setHashCopied(true);
+      window.setTimeout(() => {
+        if (activePathRef.current === reqPath) setHashCopied(false);
+      }, 1800);
+    }
     toast.success("BLAKE3 checksum copied");
-    window.setTimeout(() => setHashCopied(false), 1800);
   };
 
   const handleCopyPath = async () => {

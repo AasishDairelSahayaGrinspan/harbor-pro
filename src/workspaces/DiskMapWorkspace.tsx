@@ -118,6 +118,7 @@ export function DiskMapWorkspace({
   const setWorkspace = useHarborStore((s) => s.setWorkspace);
 
   const [inspectedBucket, setInspectedBucket] = useState<TreemapBucket | null>(null);
+  const [showAllCategories, setShowAllCategories] = useState(false);
   const fade = useScrollFade();
 
   useEffect(() => {
@@ -299,15 +300,22 @@ export function DiskMapWorkspace({
                 <div className="flex items-center justify-between gap-4 rounded-xl border border-separator-border bg-background-secondary-default px-4 py-2.5">
                   <div className="min-w-0">
                     <div className="text-body-2-medium text-text-primary">
-                      Scanning <AnimatedCount count={progress.filesScanned} /> files ·{" "}
+                      {isPaused
+                        ? "Paused at "
+                        : progress.phase === "aggregating"
+                          ? "Aggregating "
+                          : "Scanning "}
+                      <AnimatedCount count={progress.filesScanned} /> files ·{" "}
                       <AnimatedBytes bytes={progress.allocatedBytes} />
                     </div>
                     <div dir="ltr" className="truncate font-mono text-caption-1-regular text-text-tertiary">
-                      {progress.currentPath || scanTarget}
+                      {progress.phase === "aggregating"
+                        ? "Calculating folder totals…"
+                        : progress.currentPath || scanTarget}
                     </div>
                   </div>
-                  <Chip variant="caption" color="blue">
-                    {formatDurationMs(progress.elapsedMs)}
+                  <Chip variant="caption" color={isPaused ? "orange" : "blue"}>
+                    {isPaused ? "Paused" : formatDurationMs(progress.elapsedMs)}
                   </Chip>
                 </div>
               </motion.div>
@@ -475,7 +483,10 @@ export function DiskMapWorkspace({
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
                     <span className="font-mono text-caption-1-medium text-text-secondary tabular-nums">
-                      {formatBytes(inspectedBucket.allocatedSize)} allocated · {formatCount(inspectedBucket.fileCount)} files
+                      {formatBytes(
+                        Math.max(inspectedBucket.allocatedSize, inspectedBucket.logicalSize),
+                      )}{" "}
+                      · {formatCount(inspectedBucket.fileCount)} files
                     </span>
                     {!inspectedBucket.isOtherBucket && (
                       <>
@@ -527,14 +538,27 @@ export function DiskMapWorkspace({
           {/* Category Storage Breakdown */}
           {treemap && treemap.categories.length > 0 && (
             <section className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card">
-              <div className="mb-4 flex items-center justify-between">
+              <div className="mb-4 flex items-center justify-between gap-2">
                 <h3 className="text-headline-medium text-text-primary">Breakdown by category</h3>
-                <span className="text-caption-1-regular text-text-tertiary">
-                  {treemap.categories.length} categories
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="text-caption-1-regular text-text-tertiary">
+                    {treemap.categories.length} categories
+                  </span>
+                  {treemap.categories.length > 8 && (
+                    <Button
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => setShowAllCategories((v) => !v)}
+                    >
+                      {showAllCategories
+                        ? "Show top 8"
+                        : `Show all (${treemap.categories.length})`}
+                    </Button>
+                  )}
+                </div>
               </div>
               <div className="grid grid-cols-1 gap-x-8 gap-y-4 md:grid-cols-2">
-                {treemap.categories.slice(0, 8).map((cat) => (
+                {(showAllCategories ? treemap.categories : treemap.categories.slice(0, 8)).map((cat) => (
                   <div key={cat.category} className="space-y-1.5">
                     <Meter
                       label={cat.label}

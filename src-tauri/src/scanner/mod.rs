@@ -91,12 +91,12 @@ impl ScanControl {
     }
 
     pub fn pause(&self) {
-        let mut p = self.paused.lock().unwrap();
+        let mut p = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         *p = true;
     }
 
     pub fn resume(&self) {
-        let mut p = self.paused.lock().unwrap();
+        let mut p = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         *p = false;
         self.cvar.notify_all();
     }
@@ -107,7 +107,7 @@ impl ScanControl {
     }
 
     pub fn is_paused(&self) -> bool {
-        *self.paused.lock().unwrap()
+        *self.paused.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -115,9 +115,9 @@ impl ScanControl {
     }
 
     pub fn wait_if_paused(&self) {
-        let mut p = self.paused.lock().unwrap();
+        let mut p = self.paused.lock().unwrap_or_else(|e| e.into_inner());
         while *p && !self.cancelled.load(Ordering::SeqCst) {
-            p = self.cvar.wait(p).unwrap();
+            p = self.cvar.wait(p).unwrap_or_else(|e| e.into_inner());
         }
     }
 }
@@ -130,6 +130,7 @@ pub struct SharedCounters {
     allocated: AtomicU64,
     skipped: AtomicU64,
     hardlinks: AtomicU64,
+    aggregating: AtomicBool,
     done: AtomicBool,
     current_path: Mutex<String>,
 }
@@ -476,6 +477,9 @@ pub fn scan_directory_sync(
 
     // Bottom-up iterative aggregation (skip when cancelled)
     if !was_cancelled {
+        if let Some(ref c) = counters {
+            c.aggregating.store(true, Ordering::Release);
+        }
         let mut order = Vec::with_capacity(nodes.len());
         let mut stack = vec![0usize];
         while let Some(id) = stack.pop() {
@@ -553,6 +557,8 @@ pub fn start_scan_job(
                 ScanPhase::Cancelled
             } else if ctrl_emit.is_paused() {
                 ScanPhase::Paused
+            } else if counters_emit.aggregating.load(Ordering::Acquire) {
+                ScanPhase::Aggregating
             } else {
                 ScanPhase::Walking
             };
@@ -725,12 +731,25 @@ pub fn get_tree_node(
             SortField::Size => nb
                 .allocated_size
                 .cmp(&na.allocated_size)
-                .then_with(|| nb.logical_size.cmp(&na.logical_size)),
-            SortField::LogicalSize => nb.logical_size.cmp(&na.logical_size),
+                .then_with(|| nb.logical_size.cmp(&na.logical_size))
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+            SortField::LogicalSize => nb
+                .logical_size
+                .cmp(&na.logical_size)
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
             SortField::Name => na.name.to_lowercase().cmp(&nb.name.to_lowercase()),
-            SortField::Modified => nb.modified_ms.cmp(&na.modified_ms),
-            SortField::Files => nb.file_count.cmp(&na.file_count),
-            SortField::Kind => na.category.cmp(&nb.category).then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+            SortField::Modified => nb
+                .modified_ms
+                .cmp(&na.modified_ms)
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+            SortField::Files => nb
+                .file_count
+                .cmp(&na.file_count)
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
+            SortField::Kind => na
+                .category
+                .cmp(&nb.category)
+                .then_with(|| na.name.to_lowercase().cmp(&nb.name.to_lowercase())),
         }
     });
 
@@ -774,6 +793,7 @@ fn build_treemap_children(
             .allocated_size
             .max(index.nodes[b].logical_size);
         sb.cmp(&sa)
+            .then_with(|| index.nodes[a].name.to_lowercase().cmp(&index.nodes[b].name.to_lowercase()))
     });
 
     let mut buckets = Vec::new();
@@ -856,7 +876,7 @@ pub fn get_treemap_buckets(
         min_percent.clamp(0.2, 25.0),
     );
 
-    let mut cat_map: HashMap<String, (u64, u64, u64, RiskTier)> = HashMap::new();
+    let mut cat_map: HashMap<String, (u64, u64, u64, bool, bool)> = HashMap::new();
     let mut safe_bytes = 0u64;
     let mut review_bytes = 0u64;
     let mut protected_bytes = 0u64;
@@ -877,27 +897,41 @@ pub fn get_treemap_buckets(
             }
             let entry = cat_map
                 .entry(n.category.clone())
-                .or_insert((0, 0, 0, n.risk_tier));
+                .or_insert((0, 0, 0, false, false));
             entry.0 = entry.0.saturating_add(b);
             if n.risk_tier != RiskTier::Protected {
                 entry.1 = entry.1.saturating_add(b);
             }
             entry.2 = entry.2.saturating_add(1);
+            match n.risk_tier {
+                RiskTier::Safe => entry.3 = true,
+                RiskTier::Review => entry.4 = true,
+                RiskTier::Protected => {}
+            }
         }
     }
 
     let mut categories: Vec<CategoryBreakdown> = cat_map
         .into_iter()
-        .map(|(cat, (bytes, reclaim, count, tier))| CategoryBreakdown {
-            label: category_label(&cat).to_string(),
-            category: cat,
-            bytes,
-            reclaimable_bytes: reclaim,
-            file_count: count,
-            risk_tier: tier,
+        .map(|(cat, (bytes, reclaim, count, has_safe, has_review))| {
+            let tier = if !has_safe && !has_review {
+                RiskTier::Protected
+            } else if has_safe && !has_review {
+                RiskTier::Safe
+            } else {
+                RiskTier::Review
+            };
+            CategoryBreakdown {
+                label: category_label(&cat).to_string(),
+                category: cat,
+                bytes,
+                reclaimable_bytes: reclaim,
+                file_count: count,
+                risk_tier: tier,
+            }
         })
         .collect();
-    categories.sort_by(|a, b| b.bytes.cmp(&a.bytes));
+    categories.sort_by(|a, b| b.bytes.cmp(&a.bytes).then_with(|| a.label.cmp(&b.label)));
 
     Ok(TreemapPayload {
         scan_id: index.id.clone(),

@@ -41,15 +41,15 @@ harbor-pro/
 │   │   ├── apps/mod.rs              # Installed apps list, DMG/PKG installer & clean uninstaller
 │   │   ├── cleaner/mod.rs           # Protected guard, Safe/Review classifier, custom rules, dry-run
 │   │   ├── commands.rs              # Tauri IPC command registry & AppState (watchers, dup cancels)
-│   │   ├── db.rs                    # Bundled SQLite (audit batches, folder_sizes)
-│   │   ├── duplicates/mod.rs        # Cancellable 3-stage BLAKE3 duplicate finder + Keep>=1 invariant
-│   │   ├── executor/mod.rs          # Move to Bin, Empty Bin, Put Back, double-token Permanent Delete
-│   │   ├── finder/mod.rs            # Listing (pier://trash, recursive), NL search, copy, zip/tar, batch rename, sizing
-│   │   ├── macos/mod.rs             # FDA probe, Quick Look, Finder tags xattr, statvfs volumes, hdiutil mount/eject
+│   │   ├── db.rs                    # Indexed SQLite (WAL, audit batches, folder_sizes)
+│   │   ├── duplicates/mod.rs        # Cancellable 3-stage BLAKE3 duplicate finder + live progress
+│   │   ├── executor/mod.rs          # Move to Bin, Empty Bin, collision-safe Put Back, double-token delete
+│   │   ├── finder/mod.rs            # Listing, NL search, copy, multi-folder zip/tar, atomic batch rename, BLAKE3 hash
+│   │   ├── macos/mod.rs             # FDA probe, Quick Look, deduped Finder tags, statvfs volumes, hdiutil mount/eject
 │   │   ├── models.rs                # Serde camelCase structs matching shared/types.ts
-│   │   ├── scanner/mod.rs           # Parallel jwalk scanner, (dev,ino) hardlink dedup, folder_sizes persist
-│   │   ├── thumbs/mod.rs            # blake3-cached .app icon (.icns -> PNG), sips & qlmanage thumbnails
-│   │   ├── lib.rs                   # App builder + 15 unit tests
+│   │   ├── scanner/mod.rs           # Parallel jwalk scanner, (dev,ino) hardlink dedup, aggregating phase, folder_sizes
+│   │   ├── thumbs/mod.rs            # blake3-cached .app icon (.icns -> PNG), atomic sips & qlmanage thumbnails + PNG check
+│   │   ├── lib.rs                   # App builder + 36 unit tests
 │   │   └── main.rs                  # Binary entrypoint
 │   ├── Cargo.toml                   # Package "pier", notify watcher, thin-LTO release profile
 │   └── tauri.conf.json              # productName "Pier", identifier "com.pier.app"
@@ -67,7 +67,7 @@ pnpm install --frozen-lockfile
 # Type-check & build frontend bundle
 pnpm run build
 
-# Run Rust backend unit tests (15 tests)
+# Run Rust backend unit tests (36 tests)
 cargo test --manifest-path src-tauri/Cargo.toml
 
 # Launch desktop app in dev mode

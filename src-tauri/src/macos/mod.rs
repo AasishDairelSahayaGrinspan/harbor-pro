@@ -140,11 +140,29 @@ pub fn get_finder_tags(path: &str) -> Vec<FinderTag> {
         .collect()
 }
 
+pub fn normalize_finder_tags(tags: Vec<FinderTag>) -> Vec<FinderTag> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for t in tags {
+        let trimmed = t.name.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = (t.color_index, trimmed.to_ascii_lowercase());
+        if seen.insert(key) {
+            out.push(FinderTag {
+                name: trimmed.to_string(),
+                color_index: t.color_index,
+            });
+        }
+    }
+    out
+}
+
 pub fn set_finder_tags(path: &str, tags: Vec<FinderTag>) -> Result<()> {
-    let arr: Vec<plist::Value> = tags
+    let arr: Vec<plist::Value> = normalize_finder_tags(tags)
         .into_iter()
-        .filter(|t| !t.name.trim().is_empty())
-        .map(|t| plist::Value::String(format!("{}\n{}", t.name.trim(), t.color_index)))
+        .map(|t| plist::Value::String(format!("{}\n{}", t.name, t.color_index)))
         .collect();
     if arr.is_empty() {
         let _ = xattr::remove(path, USER_TAGS_XATTR);
