@@ -31,17 +31,17 @@ const DEFAULT_OPTIONS = ["Under 18", "18–24", "25–34", "35–44", "45–54",
 
 type Phase = "closed" | "opening" | "open" | "closing";
 
-const SIDE = 64; // canvas bleed so the cloth can swing past the panel edges
-const BOTTOM = 110;
+const SIDE = 28; // compact canvas bleed so the cloth stays inside toolbars
+const BOTTOM = 44;
 const STEP = 1 / 120;
-const GRAB_SIDE = 200; // grab canvas bleed (px) on each side
-const GRAB_TOP = 140;
-const GRAB_BOTTOM = 300;
-const PULL_LIMIT = 300; // rubber-band length scale for the pull
-const GRAB_STIFFNESS = 0.2; // how much the fabric gives while held (lower = stretchier)
-// Release is a lightly damped spring: the sheet recoils, overshoots and wobbles a few times.
-const RELEASE_SPRING = 0.032; // pull toward the flat pose per substep (~3.4 Hz wobble)
-const RELEASE_DAMPING = 0.958; // velocity kept per substep (damping ratio ≈ 0.12)
+const GRAB_SIDE = 72; // compact grab canvas bleed (px) on each side
+const GRAB_TOP = 48;
+const GRAB_BOTTOM = 96;
+const PULL_LIMIT = 110; // tauter rubber-band scale for macOS feel
+const GRAB_STIFFNESS = 0.28; // firmer fabric response
+// Release is a lightly damped spring: subtle recoil before settling flat.
+const RELEASE_SPRING = 0.042;
+const RELEASE_DAMPING = 0.945;
 const DRAG_SLOP = 6; // px of travel before a press becomes a grab
 
 const smoothstep = (a: number, b: number, t: number) => {
@@ -183,6 +183,19 @@ export default function ClothSelect({
   }, [normalizedOptions.length]);
   const close = useCallback(() => setPhase((p) => (p === "closed" ? p : "closing")), []);
 
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      rendererRef.current = false;
+      hideCanvas(canvas);
+      simRef.current?.finish();
+    };
+    canvas.addEventListener("webglcontextlost", onContextLost);
+    return () => canvas.removeEventListener("webglcontextlost", onContextLost);
+  }, []);
+
   /* ---------------- cloth driver ---------------- */
   const runCloth = useCallback(
     (mode: "open" | "close", onDone: () => void) => {
@@ -214,26 +227,30 @@ export default function ClothSelect({
         return () => {};
       }
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      renderer.setTexture(paintPanel(panel, list, Math.max(2, dpr)));
-
       const cols = 22;
       const rows = Math.max(8, Math.round(H / (W / (cols - 1))) + 1);
       const cloth = new Cloth(W, H, cols, rows);
-      renderer.setMesh(cloth);
-
       const cssW = W + SIDE * 2,
         cssH = H + BOTTOM;
-      canvas.style.left = `${panel.offsetLeft - SIDE}px`;
-      canvas.style.top = `${panel.offsetTop}px`;
-      renderer.resize(cssW, cssH, dpr);
-
-      if (mode === "open") cloth.initOpen(Math.random() < 0.5 ? -1 : 1);
-      else cloth.initClose();
-
       const draw = (alpha: number) =>
         renderer.render(cloth, { offsetX: SIDE, offsetY: 0, alpha, cssW, cssH });
-      draw(1);
-      canvas.style.visibility = "visible";
+
+      try {
+        renderer.setTexture(paintPanel(panel, list, Math.max(2, dpr)));
+        renderer.setMesh(cloth);
+        canvas.style.left = `${panel.offsetLeft - SIDE}px`;
+        canvas.style.top = `${panel.offsetTop}px`;
+        renderer.resize(cssW, cssH, dpr);
+        if (mode === "open") cloth.initOpen(Math.random() < 0.5 ? -1 : 1);
+        else cloth.initClose();
+        draw(1);
+        canvas.style.visibility = "visible";
+      } catch {
+        hideCanvas(canvas);
+        if (mode === "open") panel.dataset.phase = "open";
+        onDone();
+        return () => {};
+      }
 
       let lastPt: { x: number; y: number; t: number } | null = null;
       const onMove = (e: PointerEvent) => {
@@ -330,29 +347,33 @@ export default function ClothSelect({
       H = panel.offsetHeight;
     if (W <= 0 || H <= 0) return null;
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setTexture(paintPanel(panel, list, Math.max(2, dpr)));
     const cols = 22;
     const rows = Math.max(8, Math.round(H / (W / (cols - 1))) + 1);
     const cloth = new Cloth(W, H, cols, rows);
-    renderer.setMesh(cloth);
-    cloth.gravity = 0;
-    cloth.settle = 0.014;
-    cloth.stiffness = GRAB_STIFFNESS;
-    cloth.iterations = 8;
-
     const cssW = W + GRAB_SIDE * 2,
       cssH = H + GRAB_TOP + GRAB_BOTTOM;
-    canvas.style.left = `${panel.offsetLeft - GRAB_SIDE}px`;
-    canvas.style.top = `${panel.offsetTop - GRAB_TOP}px`;
-    renderer.resize(cssW, cssH, dpr);
     const draw = () =>
       renderer.render(cloth, { offsetX: GRAB_SIDE, offsetY: GRAB_TOP, alpha: 1, cssW, cssH });
-
     const pr = panel.getBoundingClientRect();
     const ax = sx - pr.left,
       ay = sy - pr.top;
-    cloth.startGrab(ax, ay);
-    draw();
+
+    try {
+      renderer.setTexture(paintPanel(panel, list, Math.max(2, dpr)));
+      renderer.setMesh(cloth);
+      cloth.gravity = 0;
+      cloth.settle = 0.018;
+      cloth.stiffness = GRAB_STIFFNESS;
+      cloth.iterations = 8;
+      canvas.style.left = `${panel.offsetLeft - GRAB_SIDE}px`;
+      canvas.style.top = `${panel.offsetTop - GRAB_TOP}px`;
+      renderer.resize(cssW, cssH, dpr);
+      cloth.startGrab(ax, ay);
+      draw();
+    } catch {
+      hideCanvas(canvas);
+      return null;
+    }
     canvas.style.visibility = "visible";
     panel.dataset.phase = "grab";
     rootRef.current?.setAttribute("data-grabbing", "true");

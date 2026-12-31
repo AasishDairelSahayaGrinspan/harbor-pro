@@ -240,14 +240,14 @@ function StatHint({ label, hint }: { label: string; hint: string }) {
 function PlainStatCard({ stat }: { stat: Stat }) {
   const localize = useTemplateCopy();
   return localize((
-    <section className="flex h-[132px] min-w-0 flex-col items-start justify-between rounded-2xl bg-background-secondary-default p-4">
+    <section className="flex h-[104px] min-w-0 flex-col items-start justify-between rounded-xl border border-separator-border bg-background-secondary-default/70 p-3.5">
       <span className="flex items-center rounded-md bg-stat-card-icon-background p-1.5">
-        <stat.icon className="size-5 shrink-0 text-foreground-icon-primary" aria-hidden />
+        <stat.icon className="size-4 shrink-0 text-foreground-icon-primary" aria-hidden />
       </span>
       <div className="flex w-full flex-col gap-0.5">
-        <p className="w-full text-body-medium text-text-secondary">{stat.label}</p>
+        <p className="w-full text-caption-1-medium text-text-secondary">{stat.label}</p>
         <div className="flex w-full flex-wrap items-center gap-2">
-          <p className="text-title-1-medium whitespace-nowrap text-text-primary">{stat.value}</p>
+          <p className="text-title-3-semibold whitespace-nowrap text-text-primary tabular-nums">{stat.value}</p>
           <Chip variant="bold" color={stat.deltaColor}>
             {stat.delta}
           </Chip>
@@ -260,31 +260,31 @@ function PlainStatCard({ stat }: { stat: Stat }) {
 function FooterStatCard({ stat }: { stat: Stat }) {
   const localize = useTemplateCopy();
   return localize((
-    <section className="flex min-w-0 flex-col rounded-2xl bg-background-secondary-default p-2">
+    <section className="flex min-w-0 flex-col rounded-xl border border-separator-border bg-background-secondary-default/65 p-1.5">
       {/* Icon tile + optional info glyph, both hanging from the same top inset */}
-      <div className="flex w-full items-start justify-between gap-2.5 p-2">
+      <div className="flex w-full items-start justify-between gap-2 p-1.5">
         <span
           className={cx(
-            "flex size-10 shrink-0 items-center justify-center rounded-2lg bg-linear-to-b",
+            "flex size-8 shrink-0 items-center justify-center rounded-lg bg-linear-to-b",
             TILE_TONES[stat.tone ?? "blue"],
           )}
         >
-          <stat.icon className="size-5 shrink-0 text-white" aria-hidden />
+          <stat.icon className="size-4 shrink-0 text-white" aria-hidden />
         </span>
         {stat.hint && <StatHint label={stat.label} hint={stat.hint} />}
       </div>
 
       {/* Label sits directly over the number, as on the plain cards */}
-      <div className="flex flex-col gap-0.5 px-2 pt-2.5 pb-3.5">
-        <p className="truncate text-body-medium text-text-secondary">{stat.label}</p>
-        <p className="text-display-4-medium whitespace-nowrap text-text-primary tabular-nums">
+      <div className="flex flex-col gap-0.5 px-1.5 pt-1.5 pb-2.5">
+        <p className="truncate text-caption-1-medium text-text-secondary">{stat.label}</p>
+        <p className="text-title-2-semibold whitespace-nowrap text-text-primary tabular-nums">
           {stat.value}
         </p>
       </div>
 
       {/* Footer band: comparison caption + delta pill on an inner tile */}
-      <div className="mt-auto flex w-full items-center justify-between gap-2 rounded-2lg bg-background-inner-default py-1.5 pe-1.5 ps-2.5 shadow-card">
-        <p className="truncate text-body-regular text-text-secondary">
+      <div className="mt-auto flex w-full items-center justify-between gap-2 rounded-lg bg-background-inner-default py-1 pe-1 ps-2 shadow-2xs">
+        <p className="truncate text-caption-1-regular text-text-secondary">
           {stat.caption ?? "From last month"}
         </p>
         <DeltaPill delta={stat.delta} deltaColor={stat.deltaColor} trend={stat.trend} />

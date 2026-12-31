@@ -50,6 +50,7 @@ export function DuplicatesWorkspace({
   const [minSizeMb, setMinSizeMb] = useState("1");
   const [strategy, setStrategy] = useState<SmartSelectionStrategy>("KeepNewest");
   const [filterQuery, setFilterQuery] = useState("");
+  const [trashing, setTrashing] = useState(false);
   const fade = useScrollFade();
 
   const allGroups: DuplicateGroup[] = dupResult?.groups ?? [];
@@ -68,7 +69,7 @@ export function DuplicatesWorkspace({
     for (const g of allGroups) {
       for (const f of g.files) {
         if (f.selected && !f.isProtected) {
-          list.push({ id: f.id, path: f.path, sizeBytes: f.allocatedSize });
+          list.push({ id: f.id, path: f.path, sizeBytes: Math.max(f.allocatedSize, f.size) });
         }
       }
     }
@@ -90,6 +91,8 @@ export function DuplicatesWorkspace({
       );
       if (useHarborStore.getState().isScanningDuplicates) {
         setScanState({ dupJobId: jobId });
+      } else {
+        void harborApi.cancelDuplicateScan(jobId).catch(() => {});
       }
     } catch (err) {
       setScanState({ isScanningDuplicates: false, dupJobId: null });
@@ -155,7 +158,7 @@ export function DuplicatesWorkspace({
         files,
         reclaimableBytes: files
           .filter((f) => f.selected)
-          .reduce((s, f) => s + f.allocatedSize, 0),
+          .reduce((s, f) => s + Math.max(f.allocatedSize, f.size), 0),
       };
     });
     setScanState({
@@ -284,13 +287,15 @@ export function DuplicatesWorkspace({
       toast.error("Couldn't remove duplicates", {
         description: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      setTrashing(false);
     }
   };
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky Header outside scroll container */}
-      <div className="relative z-20 shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 shrink-0 space-y-3 border-b border-separator-border px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-title-3-semibold text-text-primary">Duplicate Finder</h2>
@@ -372,7 +377,7 @@ export function DuplicatesWorkspace({
       <div className="relative min-h-0 flex-1">
         <div
           onScroll={fade.onScroll}
-          className="h-full space-y-4 overflow-y-auto overscroll-contain p-6"
+          className="h-full space-y-3.5 overflow-y-auto overscroll-contain p-5"
         >
           <AnimatePresence initial={false}>
             {isScanning && dupProgress && (
@@ -396,7 +401,7 @@ export function DuplicatesWorkspace({
           </AnimatePresence>
 
           {groups.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-separator-border py-14 text-center">
               <RiFileCopyLine className="size-7 text-foreground-icon-tertiary" aria-hidden />
               <div className="mt-2.5 text-body-semibold text-text-primary">No duplicates found</div>
               <p className="mt-1 text-body-2-regular text-text-secondary">
@@ -414,7 +419,7 @@ export function DuplicatesWorkspace({
                     animate={{ opacity: 1, y: 0 }}
                     exit={{ opacity: 0, scale: 0.97 }}
                     transition={{ duration: 0.2, delay: Math.min(idx * 0.025, 0.2), ease: MAC_EASE }}
-                    className="overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default shadow-card"
+                    className="overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-separator-border bg-background-secondary-default/60 px-4 py-2.5">
                       <div className="flex items-center gap-2">
@@ -510,10 +515,10 @@ export function DuplicatesWorkspace({
         <Button
           variant="primary"
           leadingIcon={RiDeleteBinLine}
-          disabled={selectedFiles.length === 0}
+          disabled={selectedFiles.length === 0 || trashing}
           onClick={() => void handleTrashSelected()}
         >
-          Move Duplicates to Bin
+          {trashing ? "Moving to Bin…" : "Move Duplicates to Bin"}
         </Button>
       </footer>
     </div>

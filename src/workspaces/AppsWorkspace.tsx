@@ -111,11 +111,12 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
     const sorted = [...list];
     sorted.sort((a, b) => {
       const byName = () => a.name.toLowerCase().localeCompare(b.name.toLowerCase());
-      if (sortBy === "name") return byName();
-      if (sortBy === "app") return b.appSizeBytes - a.appSizeBytes || byName();
-      if (sortBy === "leftovers") return b.leftoversBytes - a.leftoversBytes || byName();
-      if (sortBy === "modified") return b.modifiedMs - a.modifiedMs || byName();
-      return b.totalSizeBytes - a.totalSizeBytes || byName();
+      const byPath = () => a.path.localeCompare(b.path);
+      if (sortBy === "name") return byName() || byPath();
+      if (sortBy === "app") return b.appSizeBytes - a.appSizeBytes || byName() || byPath();
+      if (sortBy === "leftovers") return b.leftoversBytes - a.leftoversBytes || byName() || byPath();
+      if (sortBy === "modified") return b.modifiedMs - a.modifiedMs || byName() || byPath();
+      return b.totalSizeBytes - a.totalSizeBytes || byName() || byPath();
     });
     return sorted;
   }, [apps, filterMode, query, sortBy]);
@@ -163,7 +164,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky header outside scroll region */}
-      <div className="relative z-20 shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 shrink-0 space-y-3 border-b border-separator-border px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-title-3-semibold text-text-primary">App Manager</h2>
@@ -229,19 +230,19 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
       <div className="relative min-h-0 flex-1">
         <div
           onScroll={fade.onScroll}
-          className="h-full space-y-5 overflow-y-auto overscroll-contain p-6"
+          className="h-full space-y-4 overflow-y-auto overscroll-contain p-5"
         >
           <StatCards stats={stats} variant="plain" />
 
           {loading && apps.length === 0 ? (
-            <div className="flex flex-col items-center justify-center gap-3 rounded-3xl border border-dashed border-separator-border py-14 text-center">
+            <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-separator-border py-14 text-center">
               <Spinner size="md" />
               <p className="text-body-2-regular text-text-secondary">
                 Measuring installed applications and Library data…
               </p>
             </div>
           ) : filtered.length === 0 ? (
-            <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
+            <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-separator-border py-14 text-center">
               <RiApps2Line className="size-7 text-foreground-icon-tertiary" aria-hidden />
               <div className="mt-2.5 text-body-semibold text-text-primary">
                 {apps.length === 0 ? "No apps detected" : "No matching apps"}
@@ -253,7 +254,7 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
               </p>
             </div>
           ) : (
-            <div className="divide-y divide-separator-border overflow-hidden rounded-3xl border border-border-button-default bg-background-primary-default shadow-card">
+            <div className="divide-y divide-separator-border overflow-hidden rounded-xl border border-separator-border bg-background-primary-default shadow-xs">
               {filtered.map((app, idx) => (
                 <motion.div
                   key={app.path}

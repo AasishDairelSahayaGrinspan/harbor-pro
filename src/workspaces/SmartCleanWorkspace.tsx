@@ -331,7 +331,7 @@ export function SmartCleanWorkspace({
   const renderGroups = (groups: typeof safeGroups, allowSelectGroup: boolean) => {
     if (!report) {
       return (
-        <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
+        <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-separator-border py-14 text-center">
           <RiSparklingLine className="size-7 text-foreground-icon-tertiary" aria-hidden />
           <div className="mt-2.5 text-body-semibold text-text-primary">No scan data yet</div>
           <p className="mt-1 text-body-2-regular text-text-secondary">
@@ -342,7 +342,7 @@ export function SmartCleanWorkspace({
     }
     if (groups.length === 0) {
       return (
-        <div className="rounded-3xl border border-dashed border-separator-border py-12 text-center text-body-2-regular text-text-secondary">
+        <div className="rounded-xl border border-dashed border-separator-border py-12 text-center text-body-2-regular text-text-secondary">
           No items detected in this category.
         </div>
       );
@@ -479,11 +479,11 @@ export function SmartCleanWorkspace({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Header outside scroller for BoardUI ScrollFade */}
-      <div className="shrink-0 space-y-4 border-b border-separator-border px-6 py-4">
+      <div className="shrink-0 space-y-3 border-b border-separator-border px-5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-title-3-semibold text-text-primary">Smart Clean</h2>
-            <p className="text-body-2-regular text-text-secondary">
+            <p className="text-caption-1-regular text-text-secondary">
               Safe junk is pre-selected. Review items need your approval. Protected macOS paths are always locked.
             </p>
           </div>
@@ -545,7 +545,7 @@ export function SmartCleanWorkspace({
       <div className="relative min-h-0 flex-1">
         <div
           onScroll={fade.onScroll}
-          className="h-full space-y-4 overflow-y-auto overscroll-contain p-6"
+          className="h-full space-y-3.5 overflow-y-auto overscroll-contain p-5"
         >
           <AnimatePresence mode="wait" initial={false}>
             <motion.div
@@ -560,14 +560,14 @@ export function SmartCleanWorkspace({
               {tab === "protected" && renderGroups(protectedGroups, false)}
 
               {tab === "rules" && (
-                <div className="space-y-5">
-                  <div className="rounded-3xl border border-separator-border bg-background-secondary-default/45 p-5">
+                <div className="space-y-4">
+                  <div className="relative z-10 rounded-xl border border-separator-border bg-background-secondary-default/50 p-4">
                     <div className="mb-3">
                       <h3 className="text-body-semibold text-text-primary">Add Custom Rule</h3>
                       <p className="text-caption-1-regular text-text-secondary">
                         Match additional caches or build artifacts using glob patterns (for example, `**/.turbo` or `**/*.log`). Changes re-classify your active scan automatically.
                       </p>
-                      <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
                         <span className="text-caption-1-medium text-text-tertiary">Quick presets:</span>
                         {RULE_PRESETS.map((preset) => (
                           <Button
@@ -582,58 +582,71 @@ export function SmartCleanWorkspace({
                         ))}
                       </div>
                     </div>
-                    <div className="grid gap-3 md:grid-cols-[1fr_1.3fr_120px_120px_120px_auto] md:items-end">
-                      <Input
-                        label="Rule name"
-                        placeholder="Turbo cache"
-                        value={ruleName}
-                        onChange={setRuleName}
-                      />
-                      <Input
-                        label="Glob pattern"
-                        placeholder="**/.turbo"
-                        value={rulePattern}
-                        onChange={setRulePattern}
-                      />
-                      <ClothSelect
-                        label="Tier"
-                        size="sm"
-                        selectedKey={ruleTier}
-                        options={[
-                          { id: "safe", label: "Safe" },
-                          { id: "review", label: "Review" },
-                        ]}
-                        onSelectionChange={(k) => {
-                          if (k === "safe" || k === "review") setRuleTier(k);
-                        }}
-                      />
-                      <Input
-                        label="Min age (days)"
-                        type="number"
-                        placeholder="Any"
-                        value={ruleMinAge}
-                        onChange={setRuleMinAge}
-                      />
-                      <Input
-                        label="Min size (MB)"
-                        type="number"
-                        placeholder="Any"
-                        value={ruleMinSizeMb}
-                        onChange={setRuleMinSizeMb}
-                      />
-                      <Button
-                        variant="primary"
-                        size="small"
-                        leadingIcon={RiAddLine}
-                        onClick={handleAddRule}
-                      >
-                        Add Rule
-                      </Button>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-12 lg:items-end">
+                      <div className="lg:col-span-6">
+                        <Input
+                          label="Rule name"
+                          placeholder="Turbo cache"
+                          value={ruleName}
+                          onChange={setRuleName}
+                        />
+                      </div>
+                      <div className="lg:col-span-6">
+                        <Input
+                          label="Glob pattern"
+                          placeholder="**/.turbo"
+                          value={rulePattern}
+                          onChange={setRulePattern}
+                        />
+                      </div>
+                      <div className="lg:col-span-3">
+                        <ClothSelect
+                          label="Tier"
+                          size="sm"
+                          selectedKey={ruleTier}
+                          options={[
+                            { id: "safe", label: "Safe" },
+                            { id: "review", label: "Review" },
+                          ]}
+                          onSelectionChange={(k) => {
+                            if (k === "safe" || k === "review") setRuleTier(k);
+                          }}
+                        />
+                      </div>
+                      <div className="lg:col-span-3">
+                        <Input
+                          label="Min age (days)"
+                          type="number"
+                          placeholder="Any"
+                          value={ruleMinAge}
+                          onChange={setRuleMinAge}
+                        />
+                      </div>
+                      <div className="lg:col-span-3">
+                        <Input
+                          label="Min size (MB)"
+                          type="number"
+                          placeholder="Any"
+                          value={ruleMinSizeMb}
+                          onChange={setRuleMinSizeMb}
+                        />
+                      </div>
+                      <div className="lg:col-span-3 flex lg:justify-end">
+                        <Button
+                          variant="primary"
+                          size="small"
+                          leadingIcon={RiAddLine}
+                          onClick={handleAddRule}
+                          className="w-full lg:w-auto"
+                        >
+                          Add Rule
+                        </Button>
+                      </div>
                     </div>
                   </div>
 
                   {customRules.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-12 text-center">
+                    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-separator-border py-12 text-center">
                       <RiSparklingLine className="size-7 text-foreground-icon-tertiary" aria-hidden />
                       <div className="mt-2.5 text-body-semibold text-text-primary">No custom rules yet</div>
                       <p className="mt-1 text-body-2-regular text-text-secondary">
@@ -641,7 +654,7 @@ export function SmartCleanWorkspace({
                       </p>
                     </div>
                   ) : (
-                    <div className="divide-y divide-separator-border overflow-hidden rounded-3xl border border-separator-border bg-background-primary-default">
+                    <div className="divide-y divide-separator-border overflow-hidden rounded-xl border border-separator-border bg-background-primary-default">
                       {customRules.map((rule) => (
                         <div
                           key={rule.id}
@@ -698,7 +711,7 @@ export function SmartCleanWorkspace({
               {tab === "history" && (
                 <div className="space-y-2.5">
                   {auditHistory.length === 0 ? (
-                    <div className="flex flex-col items-center justify-center rounded-3xl border border-dashed border-separator-border py-14 text-center">
+                    <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-separator-border py-14 text-center">
                       <RiHistoryLine className="size-7 text-foreground-icon-tertiary" aria-hidden />
                       <div className="mt-2.5 text-body-semibold text-text-primary">No cleanup history</div>
                       <p className="mt-1 text-body-2-regular text-text-secondary">

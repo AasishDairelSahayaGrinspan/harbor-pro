@@ -663,11 +663,11 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-background-primary-default">
       {/* 1-to-1 macOS Finder Left Sidebar */}
-      <aside className="flex w-[228px] shrink-0 flex-col border-e border-separator-border bg-background-secondary-default select-none">
+      <aside className="flex w-[216px] shrink-0 flex-col border-e border-separator-border bg-background-secondary-default select-none">
         {/* Native macOS Overlay traffic-lights drag clearance */}
         <div
           data-tauri-drag-region
-          className="flex h-11 shrink-0 items-center justify-between px-3"
+          className="flex h-10 shrink-0 items-center justify-between px-2.5"
         >
           <span className="ps-14 text-caption-1-semibold text-text-secondary">Pier</span>
           <motion.button
@@ -687,7 +687,7 @@ export default function App() {
           <nav
             aria-label="Finder sidebar"
             onScroll={sidebarFade.onScroll}
-            className="flex h-full flex-col gap-3.5 overflow-y-auto overscroll-contain px-2.5 pb-4"
+            className="flex h-full flex-col gap-2.5 overflow-y-auto overscroll-contain px-2 pb-3"
           >
             {/* Favorites */}
             <SidebarSection

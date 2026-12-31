@@ -229,7 +229,7 @@ export function DiskMapWorkspace({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {/* Sticky Workspace Toolbar outside scroll region */}
-      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-separator-border px-6 py-4">
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-separator-border px-5 py-3">
         <div>
           <h2 className="text-title-3-semibold text-text-primary">Storage overview</h2>
           <p className="text-body-2-regular text-text-secondary">
@@ -307,7 +307,7 @@ export function DiskMapWorkspace({
       <div className="relative min-h-0 flex-1">
         <div
           onScroll={fade.onScroll}
-          className="flex h-full flex-col gap-5 overflow-y-auto overscroll-contain p-6"
+          className="flex h-full flex-col gap-4 overflow-y-auto overscroll-contain p-5"
         >
           <AnimatePresence initial={false}>
             {isScanning && progress && (
@@ -346,7 +346,7 @@ export function DiskMapWorkspace({
           <StatCards stats={stats} variant="plain" />
 
           {/* Interactive Semantic-Token Treemap Card */}
-          <section className="rounded-3xl border border-border-button-default bg-background-primary-default p-4 shadow-card">
+          <section className="rounded-xl border border-separator-border bg-background-primary-default p-4 shadow-xs">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-3">
               <div className="flex min-w-0 flex-1 items-center gap-2">
                 {treemap && treemap.breadcrumbs.length > 1 && (
@@ -574,7 +574,7 @@ export function DiskMapWorkspace({
 
           {/* Category Storage Breakdown */}
           {treemap && treemap.categories.length > 0 && (
-            <section className="rounded-3xl border border-border-button-default bg-background-primary-default p-5 shadow-card">
+            <section className="rounded-xl border border-separator-border bg-background-primary-default p-5 shadow-xs">
               <div className="mb-4 flex items-center justify-between gap-2">
                 <h3 className="text-headline-medium text-text-primary">Breakdown by category</h3>
                 <div className="flex items-center gap-2">
