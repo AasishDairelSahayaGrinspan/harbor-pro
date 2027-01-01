@@ -1,6 +1,29 @@
 @import "tailwindcss";
+@import "refract-ui/styles.css";
 @import "./theme.css";
 @import "./typography.css";
+
+/* Refract UI Liquid Glass theme tokens aligned with Pier's macOS palette */
+:root {
+  --vitre-radius: 14px;
+  --vitre-font: inherit;
+  --vitre-accent: var(--color-accent-500);
+  --vitre-accent-dark: var(--color-accent-400);
+  --vitre-accent-fill: var(--color-accent-500);
+  --vitre-accent-fill-dark: var(--color-accent-500);
+  --vitre-danger: var(--color-text-error-primary);
+  --vitre-danger-dark: var(--color-red-400);
+  --vitre-danger-fill: var(--color-red-500);
+  --vitre-danger-fill-dark: var(--color-red-500);
+}
+
+/* Soft ambient backdrop so Refract UI Liquid Glass refraction reads subtly without visual noise */
+.pier-glass-shell {
+  background:
+    radial-gradient(ellipse 90% 60% at 10% 0%, color-mix(in srgb, var(--color-accent-500) 7%, transparent), transparent 60%),
+    radial-gradient(ellipse 80% 55% at 95% 100%, color-mix(in srgb, var(--color-accent-400) 6%, transparent), transparent 60%),
+    var(--color-background-primary-default);
+}
 
 /* ---------------------------------------------------------------------------
  * Dark mode strategy

@@ -29,7 +29,15 @@ import {
   RiShareBoxLine,
   RiTerminalBoxLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
+import {
+  Button,
+  Input,
+  SearchField,
+  SegmentedControl,
+  SegmentedControlItem,
+  Slider,
+} from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
 import { Chip } from "@/components/base/badges/chip";
 import {
   Dropdown,
@@ -39,20 +47,12 @@ import {
   DropdownPopover,
   DropdownTrigger,
 } from "@/components/base/dropdown/dropdown";
-import { Input } from "@/components/base/input/input";
 import {
   Modal,
   ModalBody,
   ModalFooter,
   ModalHeader,
 } from "@/components/base/modal/modal";
-import { SearchField } from "@/components/base/search-field/search-field";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/base/segmented-control/segmented-control";
-import { Slider } from "@/components/base/slider/slider";
-import { toast } from "@/components/base/toast/toast";
 import { FinderPreviewPane } from "@/components/finder/FinderPreviewPane";
 import {
   FinderColumnView,

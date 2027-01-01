@@ -16,12 +16,11 @@ import {
   RiSparklingLine,
   RiStopLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
+import { Button, Select } from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
 import { Breadcrumb, BreadcrumbItem } from "@/components/base/breadcrumb/breadcrumb";
 import { Chip } from "@/components/base/badges/chip";
 import { Meter } from "@/components/base/meter/meter";
-import ClothSelect from "@/components/pinui/ClothSelect";
-import { toast } from "@/components/base/toast/toast";
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
@@ -238,10 +237,8 @@ export function DiskMapWorkspace({
         </div>
 
         <div className="flex items-center gap-2">
-          <ClothSelect
+          <Select
             aria-label="Scan target"
-            size="sm"
-            align="end"
             className="w-56"
             selectedKey={scanTarget}
             options={targetOptions.map((opt) => ({ id: opt.id, label: opt.label }))}

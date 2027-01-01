@@ -11,11 +11,10 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/components/base/modal/modal";
-import { Button } from "@/components/base/buttons/button";
-import { Checkbox } from "@/components/base/checkbox/checkbox";
+import { Button, Checkbox } from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
 import { Chip } from "@/components/base/badges/chip";
 import { Spinner } from "@/components/base/spinner/spinner";
-import { toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
 import { useHarborStore } from "@/store/useHarborStore";

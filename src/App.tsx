@@ -22,11 +22,11 @@ import {
   RiTimeLine,
   RiUsbLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
+import { Button } from "@/components/refract/controls";
+import { Toaster, toast } from "@/components/refract/toast";
 import { Counter } from "@/components/base/badges/counter";
 import { Kbd } from "@/components/base/kbd/kbd";
 import { Spinner } from "@/components/base/spinner/spinner";
-import { Toaster, toast } from "@/components/base/toast/toast";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { AppCommandPalette } from "@/components/shell/AppCommandPalette";
 import { FinderWorkspace } from "@/workspaces/FinderWorkspace";

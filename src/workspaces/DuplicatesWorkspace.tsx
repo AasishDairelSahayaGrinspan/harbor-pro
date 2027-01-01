@@ -8,17 +8,17 @@ import {
   RiFolderOpenLine,
   RiSearchLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
-import { Chip } from "@/components/base/badges/chip";
-import { Checkbox } from "@/components/base/checkbox/checkbox";
-import { ProgressBar } from "@/components/base/progress/progress";
-import { SearchField } from "@/components/base/search-field/search-field";
-import ClothSelect from "@/components/pinui/ClothSelect";
 import {
+  Button,
+  Checkbox,
+  ProgressBar,
+  SearchField,
   SegmentedControl,
   SegmentedControlItem,
-} from "@/components/base/segmented-control/segmented-control";
-import { toast } from "@/components/base/toast/toast";
+  Select,
+} from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
+import { Chip } from "@/components/base/badges/chip";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi, isTauriRuntime } from "@/lib/tauri";
@@ -315,10 +315,8 @@ export function DuplicatesWorkspace({
                 />
               </div>
             )}
-            <ClothSelect
+            <Select
               aria-label="Minimum file size"
-              size="sm"
-              align="end"
               className="w-32"
               selectedKey={minSizeMb}
               options={MIN_SIZE_OPTIONS.map((opt) => ({ id: opt.id, label: opt.label }))}

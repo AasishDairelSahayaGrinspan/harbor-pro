@@ -20,6 +20,7 @@
     "react": "^19.1.0",
     "react-aria-components": "^1.17.0",
     "react-dom": "^19.1.0",
+    "refract-ui": "https://refractui.com/refract-ui-0.1.1.tgz",
     "tailwind-merge": "^3.3.0",
     "zustand": "^5.0.5"
   },

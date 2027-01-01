@@ -32,6 +32,9 @@ importers:
       react-dom:
         specifier: ^19.1.0
         version: 19.3.1(react@19.3.1)
+      refract-ui:
+        specifier: https://refractui.com/refract-ui-0.1.1.tgz
+        version: https://refractui.com/refract-ui-0.1.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwind-merge:
         specifier: ^3.3.0
         version: 3.7.3
@@ -988,6 +991,13 @@ packages:
     resolution: {integrity: sha512-QNhWdt7nrgVWWQG58QuGsAR3jv3Hbe4mb4vz7w2csnHavciZJgda1CPNaldF6eVxv90ud3jUXpKlHL69gO38yw==}
     engines: {node: '>=0.10.0'}
 
+  refract-ui@https://refractui.com/refract-ui-0.1.1.tgz:
+    resolution: {integrity: sha512-67inTsHqCdxhYjDuwo+W2iU57m99TPETasaF1++59eEbIUkDhCrlvhm2YGuMjb5J5jiEqH7pF48q9BLYxFcv0w==, tarball: https://refractui.com/refract-ui-0.1.1.tgz}
+    version: 0.1.1
+    peerDependencies:
+      react: '>=19'
+      react-dom: '>=19'
+
   rollup@4.71.1:
     resolution: {integrity: sha512-5Wu/klxqKQmw8Nm0fihfD8bLQjvHMxaqp1sfJlfWg1mMkKpHcvxeBte2r3Jl1H9Dedm+BheVRtF6Arfsy0+0AQ==}
     engines: {node: '>=18.0.0', npm: '>=8.0.0'}
@@ -1825,6 +1835,11 @@ snapshots:
       '@types/react': 19.3.4
 
   react@19.3.1: {}
+
+  refract-ui@https://refractui.com/refract-ui-0.1.1.tgz(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+    dependencies:
+      react: 19.3.1
+      react-dom: 19.3.1(react@19.3.1)
 
   rollup@4.71.1:
     dependencies:

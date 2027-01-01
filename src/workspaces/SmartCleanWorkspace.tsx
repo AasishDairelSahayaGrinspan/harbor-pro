@@ -11,18 +11,19 @@ import {
   RiShieldCheckLine,
   RiSparklingLine,
 } from "@remixicon/react";
-import { Accordion, AccordionItem } from "@/components/base/accordion/accordion";
-import { Button } from "@/components/base/buttons/button";
-import { Chip } from "@/components/base/badges/chip";
-import { Checkbox } from "@/components/base/checkbox/checkbox";
-import { Input } from "@/components/base/input/input";
-import { SearchField } from "@/components/base/search-field/search-field";
-import ClothSelect from "@/components/pinui/ClothSelect";
 import {
+  Accordion,
+  AccordionItem,
+  Button,
+  Checkbox,
+  Input,
+  SearchField,
   SegmentedControl,
   SegmentedControlItem,
-} from "@/components/base/segmented-control/segmented-control";
-import { toast } from "@/components/base/toast/toast";
+  Select,
+} from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
+import { Chip } from "@/components/base/badges/chip";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
@@ -600,9 +601,8 @@ export function SmartCleanWorkspace({
                         />
                       </div>
                       <div className="lg:col-span-3">
-                        <ClothSelect
+                        <Select
                           label="Tier"
-                          size="sm"
                           selectedKey={ruleTier}
                           options={[
                             { id: "safe", label: "Safe" },

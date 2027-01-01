@@ -11,7 +11,7 @@ import {
   RiRestartLine,
   RiShieldCheckLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
+import { Button } from "@/components/refract/controls";
 import { Chip } from "@/components/base/badges/chip";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { FinderFileIcon } from "@/components/finder/FinderFileIcon";

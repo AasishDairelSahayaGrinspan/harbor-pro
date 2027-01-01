@@ -32,7 +32,7 @@ import {
   CommandPaletteItem,
   CommandPaletteSection,
 } from "@/components/base/command-palette/command-palette";
-import { toast } from "@/components/base/toast/toast";
+import { toast } from "@/components/refract/toast";
 import { displayFinderPathTitle } from "@/lib/format";
 import { harborApi } from "@/lib/tauri";
 import { useHarborStore } from "@/store/useHarborStore";

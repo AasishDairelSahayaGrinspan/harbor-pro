@@ -9,16 +9,10 @@ import {
   RiRefreshLine,
   RiSparklingLine,
 } from "@remixicon/react";
-import { Button } from "@/components/base/buttons/button";
+import { Button, SearchField, SegmentedControl, SegmentedControlItem, Select } from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
 import { Chip } from "@/components/base/badges/chip";
-import { SearchField } from "@/components/base/search-field/search-field";
-import {
-  SegmentedControl,
-  SegmentedControlItem,
-} from "@/components/base/segmented-control/segmented-control";
-import ClothSelect from "@/components/pinui/ClothSelect";
 import { Spinner } from "@/components/base/spinner/spinner";
-import { toast } from "@/components/base/toast/toast";
 import { StatCards, type Stat } from "@/components/application/dashboard/stat-cards";
 import { ScrollFade, useScrollFade } from "@/components/foundations/scroll-fade/scroll-fade";
 import { useFileThumbnail } from "@/hooks/use-file-thumbnail";
@@ -196,10 +190,8 @@ export function AppsWorkspace({ refreshNonce }: { refreshNonce: number }) {
                 placeholder="Search apps…"
               />
             </div>
-            <ClothSelect
+            <Select
               aria-label="Sort apps"
-              size="sm"
-              align="end"
               className="w-36"
               selectedKey={sortBy}
               options={[

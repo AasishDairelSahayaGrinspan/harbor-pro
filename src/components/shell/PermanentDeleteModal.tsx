@@ -6,9 +6,8 @@ import {
   ModalFooter,
   ModalHeader,
 } from "@/components/base/modal/modal";
-import { Button } from "@/components/base/buttons/button";
-import { Input } from "@/components/base/input/input";
-import { toast } from "@/components/base/toast/toast";
+import { Button, Input } from "@/components/refract/controls";
+import { toast } from "@/components/refract/toast";
 import { useHarborStore } from "@/store/useHarborStore";
 import { harborApi } from "@/lib/tauri";
 import { formatBytes } from "@/lib/format";
